@@ -234,7 +234,8 @@ export function journalRouter(pool: Pool): Router {
       return res.json(rows);
     }
 
-    // Global feed for the home page
+    // Global feed for the home page: changes of the objects that have a page of their own
+    const FEED_ENTITY_TYPES = `'plant','building','floor','rack','asset','application','certificate','datacenter'`;
     const ns = new SqlBuilder();
     applyScope(ns, req.user!, 'n.plant_id');
     const as = new SqlBuilder();
@@ -258,7 +259,7 @@ export function journalRouter(pool: Pool): Router {
          UNION ALL
          SELECT ${AUDIT_KIND}, 'a' || l.id, l.at, l.user_id, l.user_name, l.action, NULL, NULL, NULL, NULL, NULL, false, l.changes,
                 l.entity_type, l.entity_id::text, l.entity_label
-         FROM audit_log l WHERE l.action NOT IN ${HIDDEN} AND l.entity_type IN ('plant','building','floor','rack','asset') ${and(ls)}
+         FROM audit_log l WHERE l.action NOT IN ${HIDDEN} AND l.entity_type IN (${FEED_ENTITY_TYPES}) ${and(ls)}
        ) t ORDER BY at DESC LIMIT ${limit}`,
       ns.params,
     );

@@ -79,13 +79,26 @@ const ACTION_TEXT: Record<string, string> = {
   'wan.add': 'added a WAN line',
   'wan.update': 'changed a WAN line',
   'wan.remove': 'removed a WAN line',
+  'datacenter.link.add': 'added a link',
+  'datacenter.link.update': 'changed a link',
+  'datacenter.link.remove': 'removed a link',
 };
+
+/** What happened, e.g. "changed" or "added a device" */
+function actionText(item: TimelineItem): string {
+  const c = item.changes ?? {};
+  // the same action is logged on the application (with the device) and on the device (with the application)
+  if (item.action === 'application.link') return c.device ? 'added a device' : 'added to an application';
+  if (item.action === 'application.unlink') return c.device ? 'removed a device' : 'removed from an application';
+  return ACTION_TEXT[item.action ?? ''] ?? item.action ?? '';
+}
 
 function val(v: unknown): string {
   if (v === null || v === undefined || v === '') return 'empty';
   if (Array.isArray(v)) return v.join(', ') || 'empty';
   if (typeof v === 'boolean') return v ? 'yes' : 'no';
   if (typeof v === 'object') return JSON.stringify(v);
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return fmtDate(v);
   return String(v);
 }
 
@@ -107,6 +120,7 @@ function changeLines(item: TimelineItem): string[] {
   }
   if (item.action === 'attachment.add' || item.action === 'attachment.delete') return [String(c.file ?? '')].filter(Boolean);
   if (item.action?.startsWith('plan.marker')) return [`${c.plan ?? ''}`].filter(Boolean);
+  if (item.action?.startsWith('application.')) return [[c.device ?? c.application, c.role].filter(Boolean).join(' · ')].filter(Boolean);
   if (item.action?.startsWith('relation')) return [[c.relation, c.target ?? c.source].filter(Boolean).join(' · ')];
   if (item.action?.startsWith('rack.item')) return [[c.item, c.units ? `U${c.units}` : null].filter(Boolean).join(' · ')];
   return [];
@@ -281,7 +295,7 @@ export function ActivityLog({ entityType, entityId, compact = false }: { entityT
                         ? 'wrote a note'
                         : item.kind === 'activity'
                           ? `logged ${ACTIVITY_KIND_META[item.activity_kind ?? 'other'].label.toLowerCase()}`
-                          : ACTION_TEXT[item.action ?? ''] ?? item.action}
+                          : actionText(item)}
                     </Typography.Text>
                     <Tooltip title={fmtDateTime(item.at)}>
                       <Typography.Text type="secondary" style={{ fontSize: 13 }}>
@@ -373,7 +387,9 @@ export function RecentActivityFeed({ limit = 15 }: { limit?: number }) {
             ? item.body
             : item.kind === 'activity'
               ? `${ACTIVITY_KIND_META[item.activity_kind ?? 'other'].label}: ${item.title}`
-              : `${ACTION_TEXT[item.action ?? ''] ?? item.action}${item.action === 'update' ? ' ' + changeLines(item).slice(0, 2).join('; ') : ''}`;
+              : `${actionText(item)}${
+                  item.action === 'update' ? ' ' + changeLines(item).slice(0, 2).join('; ') : item.action?.startsWith('application.') ? `: ${changeLines(item).join('')}` : ''
+                }`;
         return (
           <div className="timeline-item" key={`${item.kind}:${item.id}`} style={{ padding: '12px 0' }}>
             <span className="timeline-icon" style={{ background: tintBg(style.fg), color: tintFg(style.fg) }}>

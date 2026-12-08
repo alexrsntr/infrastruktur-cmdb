@@ -53,4 +53,25 @@ describe('activity log', () => {
     expect(muc.some((e: { body: string | null }) => e.body === 'HAM only')).toBe(false);
     await operator.get(`/api/timeline?entityType=asset&entityId=${hamAsset.id}`).expect(403);
   });
+
+  it('shows changes of applications in the global feed, central ones only to users without plant restriction', async () => {
+    const plants = (await viewer.get('/api/plants').expect(200)).body as { id: string; code: string }[];
+    const muc = plants.find((p) => p.code === 'MUC')!;
+    const central = (await editor.post('/api/applications', { name: 'Feed CAD' }).expect(201)).body;
+    await editor.put(`/api/applications/${central.id}`, { name: 'Feed CAD', licensed: true, license_valid_until: '2027-01-15' }).expect(200);
+    const local = (await editor.post('/api/applications', { name: 'Feed MES MUC', plant_id: muc.id }).expect(201)).body;
+
+    const feed = (await viewer.get('/api/timeline?limit=10').expect(200)).body as { entity_type: string; entity_label: string; action: string; changes: Record<string, unknown> }[];
+    expect(feed.slice(0, 3).map((e) => [e.entity_type, e.entity_label, e.action])).toEqual([
+      ['application', 'Feed MES MUC', 'create'],
+      ['application', 'Feed CAD', 'update'],
+      ['application', 'Feed CAD', 'create'],
+    ]);
+    expect(feed[1].changes).toMatchObject({ licensed: { from: false, to: true }, license_valid_until: { from: null, to: '2027-01-15' } });
+
+    // a plant-scoped user sees the application of their plant, not the central one
+    const scoped = (await operator.get('/api/timeline?limit=50').expect(200)).body as { entity_id: string }[];
+    expect(scoped.some((e) => e.entity_id === local.id)).toBe(true);
+    expect(scoped.some((e) => e.entity_id === central.id)).toBe(false);
+  });
 });
