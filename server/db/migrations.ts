@@ -24,6 +24,7 @@ import { wifiNamingMigration } from './migrations/021_wifi_naming';
 import { certificateResponsiblesMigration } from './migrations/022_certificate_responsibles';
 import { applicationAttachmentsMigration } from './migrations/023_application_attachments';
 import { rackFloorPositionMigration } from './migrations/024_rack_floor_position';
+import { applicationLicenseMigration } from './migrations/025_application_license';
 
 export interface Migration {
   id: string;
@@ -238,4 +239,5 @@ export const migrations: Migration[] = [
   certificateResponsiblesMigration,
   applicationAttachmentsMigration,
   rackFloorPositionMigration,
+  applicationLicenseMigration,
 ];

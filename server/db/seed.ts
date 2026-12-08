@@ -339,6 +339,9 @@ export async function seed(pool: Pool, opts: { force?: boolean } = {}) {
       INSERT INTO application (name, status, criticality, owner, description) VALUES
         ('Active Directory', 'production', 'critical', 'Server Team', 'Sign-in, DNS and group policies for all plants'),
         ('SAP ERP', 'production', 'critical', 'SAP Competence Center', 'Central ERP system (finance, purchasing, logistics)');
+      -- licenses: SAP until the end of next year, the MES licenses run out soon
+      UPDATE application SET licensed = true, license_valid_until = (date_trunc('year', current_date) + interval '2 years' - interval '1 day')::date WHERE name = 'SAP ERP';
+      UPDATE application SET licensed = true, license_valid_until = current_date + 45 WHERE name LIKE 'MES %';
 
       INSERT INTO application_asset (application_id, asset_id, role)
       SELECT ap.id, a.id, 'Application server' FROM application ap JOIN plant p ON ap.plant_id = p.id AND ap.name = 'MES ' || p.code

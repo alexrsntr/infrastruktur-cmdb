@@ -7,25 +7,34 @@ import { requirePermission } from '../auth/context';
 import { withTransaction, type DbClient } from '../db/pool';
 import { audit, diff, snapshot } from '../lib/audit';
 import { conflict, likePattern, notFound, parse, queryString, requireUuid, SqlBuilder } from '../lib/http';
-import { optText, optUuid, reqText } from '../lib/schemas';
+import { optDate, optText, optUuid, reqText } from '../lib/schemas';
 import { assertPlantAccess, hasPlantAccess, isUnscoped } from '../lib/scope';
 import { deleteAttachmentsFor, purgeBlobs } from '../services/attachments';
 import { impactOf, walkDependencies } from '../services/impact';
 
-const applicationSchema = z.object({
-  name: reqText(200),
-  status: z.enum(APP_STATUSES).default('production'),
-  criticality: z.enum(CRITICALITIES).default('medium'),
-  plant_id: optUuid,
-  owner: optText(200),
-  url: optText(500).refine((v) => !v || /^https?:\/\//i.test(v), 'The link must start with http:// or https://'),
-  description: optText(8000),
-});
+const applicationSchema = z
+  .object({
+    name: reqText(200),
+    status: z.enum(APP_STATUSES).default('production'),
+    criticality: z.enum(CRITICALITIES).default('medium'),
+    plant_id: optUuid,
+    owner: optText(200),
+    url: optText(500).refine((v) => !v || /^https?:\/\//i.test(v), 'The link must start with http:// or https://'),
+    description: optText(8000),
+    /** omitted: licensed when a date is given */
+    licensed: z.boolean().nullish(),
+    /** last day of the license; empty = perpetual. Only kept for licensed applications. */
+    license_valid_until: optDate,
+  })
+  .transform(({ licensed, license_valid_until, ...v }) => {
+    const isLicensed = licensed ?? license_valid_until !== null;
+    return { ...v, licensed: isLicensed, license_valid_until: isLicensed ? license_valid_until : null };
+  });
 
 const linkSchema = z.object({ asset_id: z.string().uuid(), role: optText(100) });
 
 const APP_SELECT = `ap.id, ap.name, ap.status, ap.criticality, ap.plant_id, p.code AS plant_code, p.name AS plant_name, ap.owner, ap.url, ap.description,
-  ap.created_at, ap.updated_at, (SELECT count(*) FROM application_asset aa WHERE aa.application_id = ap.id) AS asset_count`;
+  ap.licensed, ap.license_valid_until, ap.created_at, ap.updated_at, (SELECT count(*) FROM application_asset aa WHERE aa.application_id = ap.id) AS asset_count`;
 const APP_FROM = `FROM application ap LEFT JOIN plant p ON p.id = ap.plant_id`;
 
 /** Applications without a plant (central services) are visible to everyone, the others only within the plant scope. */
@@ -94,9 +103,9 @@ export function applicationsRouter(pool: Pool): Router {
     const row = await withTransaction(pool, async (db) => {
       const { rows } = await db
         .query(
-          `INSERT INTO application (name, status, criticality, plant_id, owner, url, description, created_by, updated_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING id`,
-          [input.name, input.status, input.criticality, input.plant_id, input.owner, input.url, input.description, req.user!.id],
+          `INSERT INTO application (name, status, criticality, plant_id, owner, url, description, licensed, license_valid_until, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING id`,
+          [input.name, input.status, input.criticality, input.plant_id, input.owner, input.url, input.description, input.licensed, input.license_valid_until, req.user!.id],
         )
         .catch((e) => uniqueName(e, input.name));
       const created = await loadApp(db, req.user!, rows[0].id);
@@ -115,8 +124,9 @@ export function applicationsRouter(pool: Pool): Router {
       assertPlantAccess(req.user!, input.plant_id);
       await db
         .query(
-          `UPDATE application SET name=$2, status=$3, criticality=$4, plant_id=$5, owner=$6, url=$7, description=$8, updated_by=$9, updated_at=now() WHERE id=$1`,
-          [id, input.name, input.status, input.criticality, input.plant_id, input.owner, input.url, input.description, req.user!.id],
+          `UPDATE application SET name=$2, status=$3, criticality=$4, plant_id=$5, owner=$6, url=$7, description=$8,
+             licensed=$9, license_valid_until=$10, updated_by=$11, updated_at=now() WHERE id=$1`,
+          [id, input.name, input.status, input.criticality, input.plant_id, input.owner, input.url, input.description, input.licensed, input.license_valid_until, req.user!.id],
         )
         .catch((e) => uniqueName(e, input.name));
       // the files follow the application (plant clean-up and storage statistics use the stored plant)

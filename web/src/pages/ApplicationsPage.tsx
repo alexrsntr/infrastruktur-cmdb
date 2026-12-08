@@ -1,17 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { App, Button, Card, Col, Empty, Form, Input, Modal, Popconfirm, Result, Row, Select, Skeleton, Space, Table, Tag, Timeline, Typography } from 'antd';
+import { App, Button, Card, Col, Empty, Form, Input, Modal, Popconfirm, Result, Row, Select, Skeleton, Space, Switch, Table, Tag, Timeline, Typography } from 'antd';
+import dayjs from 'dayjs';
 import { BlockOutlined, DeleteOutlined, EditOutlined, LinkOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { APP_STATUSES, APP_STATUS_META, type Application, type ApplicationDetail } from '../../../shared/applications';
+import {
+  APP_STATUSES,
+  APP_STATUS_META,
+  LICENSE_STATE_META,
+  LICENSE_WARN_DAYS,
+  licenseState,
+  type Application,
+  type ApplicationDetail,
+  type LicenseState,
+} from '../../../shared/applications';
 import { CRITICALITIES, CRITICALITY_META, RELATION_TYPES, type AssetType, type AuditEntry } from '../../../shared/model';
 import { errorText, http } from '../lib/api';
-import { fmtDateTime } from '../lib/format';
+import { daysUntil, fieldLabel, fmtDateTime } from '../lib/format';
 import { useInvalidate, usePlants } from '../lib/queries';
 import { useSession } from '../lib/session';
 import { AttachmentsPanel } from '../components/AttachmentsPanel';
+import { DateStringInput } from '../components/DateStringInput';
 import { PageHeader } from '../components/PageHeader';
 import { StatusDot, TypeIcon } from '../components/Simple';
+import { WarrantyDate } from '../components/Tags';
 
 const useApplications = () => useQuery({ queryKey: ['applications'], queryFn: () => http.get<Application[]>('/api/applications') });
 
@@ -19,17 +31,39 @@ function CritTag({ value }: { value: Application['criticality'] }) {
   return <Tag color={CRITICALITY_META[value].color}>{CRITICALITY_META[value].label}</Tag>;
 }
 
+const today = () => dayjs().format('YYYY-MM-DD');
+
+/** End of the license coloured by urgency, "Perpetual" without an end, "–" for applications without a license */
+function LicenseUntil({ app }: { app: Pick<Application, 'licensed' | 'license_valid_until'> }) {
+  if (!app.licensed) return <span className="muted">–</span>;
+  if (!app.license_valid_until) return <span>Perpetual</span>;
+  return <WarrantyDate value={app.license_valid_until} warnDays={LICENSE_WARN_DAYS} />;
+}
+
+type LicenseFilter = 'licensed' | 'expiring' | 'expired' | 'none';
+const LICENSE_FILTERS: { value: LicenseFilter; label: string; states: LicenseState[] }[] = [
+  { value: 'licensed', label: 'With license', states: ['perpetual', 'valid', 'expiring', 'expired'] },
+  { value: 'expiring', label: `Expires within ${LICENSE_WARN_DAYS} days`, states: ['expiring'] },
+  { value: 'expired', label: 'License expired', states: ['expired'] },
+  { value: 'none', label: 'Without license', states: ['none'] },
+];
+
 /** Business applications / IT services and the devices they run on */
 export function ApplicationsPage() {
   const { can } = useSession();
   const navigate = useNavigate();
   const apps = useApplications();
   const [q, setQ] = useState('');
+  const [license, setLicense] = useState<LicenseFilter>();
   const [editing, setEditing] = useState(false);
   const rows = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return (apps.data ?? []).filter((a) => !s || [a.name, a.owner, a.plant_code, a.description].some((v) => v?.toLowerCase().includes(s)));
-  }, [apps.data, q]);
+    const states = LICENSE_FILTERS.find((f) => f.value === license)?.states;
+    const day = today();
+    return (apps.data ?? []).filter(
+      (a) => (!s || [a.name, a.owner, a.plant_code, a.description].some((v) => v?.toLowerCase().includes(s))) && (!states || states.includes(licenseState(a, day))),
+    );
+  }, [apps.data, q, license]);
 
   return (
     <div>
@@ -45,7 +79,10 @@ export function ApplicationsPage() {
         }
       />
       <Card>
-        <Input allowClear prefix={<SearchOutlined className="muted" />} placeholder="Search name, owner, plant…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 340, marginBottom: 16 }} />
+        <Space wrap style={{ marginBottom: 16 }}>
+          <Input allowClear prefix={<SearchOutlined className="muted" />} placeholder="Search name, owner, plant…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 340 }} />
+          <Select allowClear placeholder="License" value={license} onChange={setLicense} options={LICENSE_FILTERS} style={{ width: 230 }} />
+        </Space>
         <Table<Application>
           rowKey="id"
           loading={apps.isLoading}
@@ -72,6 +109,7 @@ export function ApplicationsPage() {
             { title: 'Status', key: 'status', width: 120, render: (_, a) => <Tag color={APP_STATUS_META[a.status].color}>{APP_STATUS_META[a.status].label}</Tag> },
             { title: 'Plant', key: 'plant', width: 140, responsive: ['md'], render: (_, a) => a.plant_code ?? <span className="muted">All plants</span> },
             { title: 'Owner', dataIndex: 'owner', width: 200, responsive: ['lg'], render: (v) => v ?? <span className="muted">–</span> },
+            { title: 'License until', key: 'license', width: 130, responsive: ['md'], render: (_, a) => <LicenseUntil app={a} /> },
             { title: 'Devices', dataIndex: 'asset_count', width: 90 },
           ]}
         />
@@ -88,10 +126,21 @@ function ApplicationFormModal({ open, app, onClose, onSaved }: { open: boolean; 
   const plants = usePlants();
   const { scoped, me } = useSession();
   const [saving, setSaving] = useState(false);
+  const licensed = Form.useWatch('licensed', form);
   useEffect(() => {
     if (open)
       form.setFieldsValue(
-        app ?? { name: '', status: 'production', criticality: 'medium', plant_id: scoped && me.user.plantScope.length === 1 ? me.user.plantScope[0] : undefined, owner: '', url: '', description: '' },
+        app ?? {
+          name: '',
+          status: 'production',
+          criticality: 'medium',
+          plant_id: scoped && me.user.plantScope.length === 1 ? me.user.plantScope[0] : undefined,
+          owner: '',
+          url: '',
+          description: '',
+          licensed: false,
+          license_valid_until: null,
+        },
       );
   }, [open, app, form, scoped, me.user.plantScope]);
   return (
@@ -107,7 +156,15 @@ function ApplicationFormModal({ open, app, onClose, onSaved }: { open: boolean; 
         const v = await form.validateFields();
         setSaving(true);
         try {
-          const body = { ...v, plant_id: v.plant_id ?? null, owner: v.owner || null, url: v.url || null, description: v.description || null };
+          const body = {
+            ...v,
+            plant_id: v.plant_id ?? null,
+            owner: v.owner || null,
+            url: v.url || null,
+            description: v.description || null,
+            licensed: !!v.licensed,
+            license_valid_until: (v.licensed && v.license_valid_until) || null,
+          };
           const saved = app ? await http.put<Application>(`/api/applications/${app.id}`, body) : await http.post<Application>('/api/applications', body);
           message.success(`${saved.name} saved`);
           await invalidate();
@@ -152,6 +209,18 @@ function ApplicationFormModal({ open, app, onClose, onSaved }: { open: boolean; 
               <Input placeholder="https://" />
             </Form.Item>
           </Col>
+          <Col xs={24} md={8}>
+            <Form.Item name="licensed" label="License" valuePropName="checked" extra="Does the application need a license?">
+              <Switch checkedChildren="Yes" unCheckedChildren="No" />
+            </Form.Item>
+          </Col>
+          {licensed && (
+            <Col xs={24} md={16}>
+              <Form.Item name="license_valid_until" label="License valid until" extra="Last day the license is valid. Empty = perpetual license.">
+                <DateStringInput />
+              </Form.Item>
+            </Col>
+          )}
           <Col span={24}>
             <Form.Item name="description" label="Description">
               <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} />
@@ -237,7 +306,9 @@ function historyText(h: AuditEntry): string {
     case 'create':
       return 'Created';
     case 'update':
-      return `Changed ${Object.keys(c).join(', ')}`;
+      return `Changed ${Object.keys(c)
+        .map((k) => fieldLabel(k).toLowerCase())
+        .join(', ')}`;
     default:
       return h.action;
   }
@@ -259,6 +330,8 @@ export function ApplicationPage() {
     return <Result status="404" title="Application not found" extra={<Button onClick={() => navigate('/applications')}>Back to applications</Button>} />;
   const a = q.data;
   const writable = can('asset.write');
+  const license = licenseState(a, today());
+  const licenseDays = daysUntil(a.license_valid_until);
 
   const unlink = async (assetId: string) => {
     try {
@@ -294,6 +367,7 @@ export function ApplicationPage() {
           <Space size={4}>
             <CritTag value={a.criticality} />
             <Tag color={APP_STATUS_META[a.status].color}>{APP_STATUS_META[a.status].label}</Tag>
+            {(license === 'expiring' || license === 'expired') && <Tag color={LICENSE_STATE_META[license].color}>{LICENSE_STATE_META[license].label}</Tag>}
           </Space>
         }
         extra={
@@ -400,10 +474,28 @@ export function ApplicationPage() {
           <Card title="About" style={{ marginBottom: 20 }}>
             {a.description ? <Typography.Paragraph style={{ whiteSpace: 'pre-wrap' }}>{a.description}</Typography.Paragraph> : <Typography.Paragraph type="secondary">No description.</Typography.Paragraph>}
             {a.url && (
-              <a href={a.url} target="_blank" rel="noopener noreferrer">
-                {a.url}
-              </a>
+              <Typography.Paragraph>
+                <a href={a.url} target="_blank" rel="noopener noreferrer">
+                  {a.url}
+                </a>
+              </Typography.Paragraph>
             )}
+            <div>
+              <span className="muted">License: </span>
+              {license === 'none' && 'not required'}
+              {license === 'perpetual' && 'perpetual (no end date)'}
+              {a.license_valid_until && (
+                <>
+                  {license === 'expired' ? 'expired on ' : 'valid until '}
+                  <LicenseUntil app={a} />
+                  {licenseDays !== null && (
+                    <span className="muted">
+                      {licenseDays < 0 ? ` · ${-licenseDays} days ago` : licenseDays === 0 ? ' · last day today' : ` · ${licenseDays} days left`}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
           </Card>
           <Card title="History">
             {history.data?.length ? (

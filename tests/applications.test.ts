@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Express } from 'express';
 import type { Pool } from 'pg';
+import { licenseState } from '../shared/applications';
 import { login, setupTestApp, type Session } from './helpers';
 
 let app: Express;
@@ -103,6 +104,56 @@ describe('applications', () => {
     await editor.del(`/api/applications/${created.id}`).expect(204);
     await viewer.get(`/api/applications/${created.id}`).expect(404);
     expect(admin).toBeTruthy();
+  });
+
+  it('stores whether an application needs a license and until when it is valid', async () => {
+    type App = { id: string; licensed: boolean; license_valid_until: string | null };
+    const plain = (await editor.post('/api/applications', { name: 'Lic none' }).expect(201)).body as App;
+    expect(plain).toMatchObject({ licensed: false, license_valid_until: null });
+
+    const created = (await editor.post('/api/applications', { name: 'Lic CAD', licensed: true, license_valid_until: '2027-03-31' }).expect(201)).body as App;
+    expect(created).toMatchObject({ licensed: true, license_valid_until: '2027-03-31' });
+    expect((await viewer.get(`/api/applications/${created.id}`).expect(200)).body).toMatchObject({ licensed: true, license_valid_until: '2027-03-31' });
+    expect((await viewer.get('/api/applications?q=Lic%20CAD').expect(200)).body[0]).toMatchObject({ licensed: true, license_valid_until: '2027-03-31' });
+
+    // licensed without a date = perpetual license
+    const perpetual = (await editor.post('/api/applications', { name: 'Lic perpetual', licensed: true }).expect(201)).body as App;
+    expect(perpetual).toMatchObject({ licensed: true, license_valid_until: null });
+    // a date alone means licensed
+    expect((await editor.post('/api/applications', { name: 'Lic date only', license_valid_until: '2028-01-01' }).expect(201)).body).toMatchObject({ licensed: true, license_valid_until: '2028-01-01' });
+    await editor.post('/api/applications', { name: 'Lic bad date', licensed: true, license_valid_until: '31.03.2027' }).expect(400);
+
+    // renewal, then no license any more: the date goes with it
+    await editor.put(`/api/applications/${created.id}`, { name: 'Lic CAD', licensed: true, license_valid_until: '2028-03-31' }).expect(200);
+    const off = (await editor.put(`/api/applications/${created.id}`, { name: 'Lic CAD', licensed: false, license_valid_until: '2028-03-31' }).expect(200)).body as App;
+    expect(off).toMatchObject({ licensed: false, license_valid_until: null });
+
+    const changes = (await viewer.get(`/api/applications/${created.id}/history`).expect(200)).body
+      .filter((h: { action: string }) => h.action === 'update')
+      .map((h: { changes: Record<string, unknown> }) => h.changes);
+    expect(changes).toEqual([
+      { licensed: { from: true, to: false }, license_valid_until: { from: '2028-03-31', to: null } },
+      { license_valid_until: { from: '2027-03-31', to: '2028-03-31' } },
+    ]);
+
+    // the database refuses a date without a license
+    await expect(pool.query(`UPDATE application SET license_valid_until = '2030-01-01' WHERE id = $1`, [created.id])).rejects.toThrow(/application_license_date_check/);
+  });
+
+  it('derives the license state from the end date', () => {
+    const at = (licensed: boolean, until: string | null) => licenseState({ licensed, license_valid_until: until }, '2026-12-08');
+    expect(at(false, null)).toBe('none');
+    expect(at(true, null)).toBe('perpetual');
+    expect(at(true, '2026-12-07')).toBe('expired');
+    expect(at(true, '2026-12-08')).toBe('expiring'); // still valid on its last day
+    expect(at(true, '2027-03-08')).toBe('expiring'); // 90 days
+    expect(at(true, '2027-03-09')).toBe('valid');
+  });
+
+  it('has licenses in the demo data', async () => {
+    const list = (await viewer.get('/api/applications').expect(200)).body as { name: string; licensed: boolean; license_valid_until: string | null }[];
+    expect(list.find((a) => a.name === 'SAP ERP')).toMatchObject({ licensed: true, license_valid_until: expect.stringMatching(/^\d{4}-12-31$/) });
+    expect(list.find((a) => a.name === 'Active Directory')).toMatchObject({ licensed: false, license_valid_until: null });
   });
 
   it('hides applications of other plants from scoped users', async () => {

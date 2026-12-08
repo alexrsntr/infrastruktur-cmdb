@@ -116,13 +116,17 @@ attributes are dropped.
 |---|---|---|---|
 | GET | `/api/applications` | read | Filter `q`, `plantId`, `assetId` |
 | GET | `/api/applications/{id}` | read | Devices and the infrastructure they need |
-| POST / PUT / DELETE | `/api/applications`, `/api/applications/{id}` | asset.write / asset.delete | `{ "name", "status", "criticality", "plant_id", "owner", "url", "description" }` |
+| POST / PUT / DELETE | `/api/applications`, `/api/applications/{id}` | asset.write / asset.delete | `{ "name", "status", "criticality", "plant_id", "owner", "url", "description", "licensed", "license_valid_until" }` |
 | POST | `/api/applications/{id}/assets` | asset.write | `{ "asset_id", "role" }` |
 | DELETE | `/api/applications/{id}/assets/{assetId}` | asset.write | |
 | GET | `/api/assets/{id}/impact` | read | Devices and applications that fail with this device |
 
 The impact analysis follows the relations `uplink`, `runs_on`, `powered_by` and `depends_on` (the
 source depends on the target) recursively. Redundancy partners (`redundant_with`) are listed separately.
+
+`licensed` says whether the application needs a license, `license_valid_until` (`YYYY-MM-DD`) is the last day
+the license is valid; leave it empty for a perpetual license. Without `licensed` the application counts as licensed
+when a date is given; `licensed: false` clears the date.
 
 Files of an application (contracts, license certificates, SLAs, manuals …) use the general file API with
 `entityType=application`:

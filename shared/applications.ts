@@ -17,6 +17,30 @@ export const APP_STATUS_META: Record<AppStatus, { label: string; color: string }
  */
 export const IMPACT_RELATIONS: RelationType[] = ['uplink', 'runs_on', 'powered_by', 'depends_on'];
 
+/** A license that ends within this many days is shown as "expires soon" */
+export const LICENSE_WARN_DAYS = 90;
+
+export const LICENSE_STATES = ['none', 'perpetual', 'valid', 'expiring', 'expired'] as const;
+export type LicenseState = (typeof LICENSE_STATES)[number];
+export const LICENSE_STATE_META: Record<LicenseState, { label: string; color: string }> = {
+  none: { label: 'No license', color: 'default' },
+  perpetual: { label: 'Perpetual license', color: 'success' },
+  valid: { label: 'License valid', color: 'success' },
+  expiring: { label: 'License expires soon', color: 'orange' },
+  expired: { label: 'License expired', color: 'red' },
+};
+
+/**
+ * License state of an application. `today` is a "YYYY-MM-DD" date; the license is still valid on its last day.
+ */
+export function licenseState(app: Pick<Application, 'licensed' | 'license_valid_until'>, today: string): LicenseState {
+  if (!app.licensed) return 'none';
+  if (!app.license_valid_until) return 'perpetual';
+  const days = Math.round((Date.parse(app.license_valid_until) - Date.parse(today)) / 86_400_000);
+  if (days < 0) return 'expired';
+  return days <= LICENSE_WARN_DAYS ? 'expiring' : 'valid';
+}
+
 export interface Application {
   id: string;
   name: string;
@@ -28,6 +52,10 @@ export interface Application {
   owner: string | null;
   url: string | null;
   description: string | null;
+  /** the application needs a license */
+  licensed: boolean;
+  /** last day the license is valid ("YYYY-MM-DD"); empty for a perpetual license and for applications without a license */
+  license_valid_until: string | null;
   asset_count?: number;
   created_at: string;
   updated_at: string;
