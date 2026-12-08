@@ -1,9 +1,14 @@
+import { useMemo } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Skeleton, Tag, Tooltip } from 'antd';
+import { BlockOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
+import { LICENSE_STATE_META, LICENSE_WARN_DAYS, licenseAttention, type Application } from '../../../shared/applications';
 import { ATTENTION_KINDS, ATTENTION_META, type AttentionData, type AttentionItem, type AttentionKind } from '../../../shared/model';
 import { http } from '../lib/api';
 import { daysUntil, fmtDate, fromNow } from '../lib/format';
+import { useApplications } from '../lib/queries';
 import { TypeIcon } from './Simple';
 
 export const useAttention = (plantId?: string, limit = 6) =>
@@ -70,6 +75,72 @@ export function AttentionList({ plantId, limit = 6 }: { plantId?: string; limit?
       {data.total > data.items.length && (
         <Link to={attentionLink(undefined, plantId)} style={{ fontSize: 13.5 }}>
           Show all {data.total} devices
+        </Link>
+      )}
+    </div>
+  );
+}
+
+type LicenseReason = 'expiring' | 'expired';
+const LICENSE_REASONS: LicenseReason[] = ['expiring', 'expired'];
+const LICENSE_REASON_HINT: Record<LicenseReason, string> = {
+  expiring: `The license of the application ends within ${LICENSE_WARN_DAYS} days`,
+  expired: 'The license of the application has ended',
+};
+
+/** Applications whose license ends within LICENSE_WARN_DAYS or has ended (retired ones left out), the earliest end first */
+export function useLicenseAttention() {
+  const apps = useApplications();
+  return useMemo(() => {
+    const today = dayjs().format('YYYY-MM-DD');
+    const items = (apps.data ?? [])
+      .flatMap((a) => {
+        const reason = licenseAttention(a, today);
+        return reason ? [{ ...a, reason } as Application & { reason: LicenseReason }] : [];
+      })
+      .sort((a, b) => (a.license_valid_until ?? '').localeCompare(b.license_valid_until ?? '') || a.name.localeCompare(b.name));
+    const counts = { expiring: 0, expired: 0 } as Record<LicenseReason, number>;
+    for (const a of items) counts[a.reason]++;
+    return { items, counts };
+  }, [apps.data]);
+}
+
+/** Licenses of applications that end soon or have ended: counts as clickable tags plus the most urgent applications */
+export function LicenseAttentionList({ limit = 5 }: { limit?: number }) {
+  const { items, counts } = useLicenseAttention();
+  if (!items.length) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {LICENSE_REASONS.filter((r) => counts[r]).map((r) => (
+          <Tooltip key={r} title={LICENSE_REASON_HINT[r]}>
+            <Link to={`/applications?license=${r}`}>
+              <Tag color={LICENSE_STATE_META[r].color} style={{ cursor: 'pointer', marginInlineEnd: 0 }}>
+                {LICENSE_STATE_META[r].label}: {counts[r]}
+              </Tag>
+            </Link>
+          </Tooltip>
+        ))}
+      </div>
+      {items.slice(0, limit).map((a) => (
+        <div key={a.id} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+          <span className="type-icon" style={{ background: '#2563eb' }} title="Application">
+            <BlockOutlined />
+          </span>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <Link to={`/applications/${a.id}`} style={{ fontWeight: 600 }}>
+              {a.name}
+            </Link>
+            <div className="muted" style={{ fontSize: 13.5 }}>
+              {a.reason === 'expired' ? 'License ended' : 'License ends'} {fmtDate(a.license_valid_until)}
+              {a.plant_code ? ` · ${a.plant_code}` : ''}
+            </div>
+          </div>
+        </div>
+      ))}
+      {items.length > limit && (
+        <Link to="/applications?license=due" style={{ fontSize: 13.5 }}>
+          Show all {items.length} applications
         </Link>
       )}
     </div>

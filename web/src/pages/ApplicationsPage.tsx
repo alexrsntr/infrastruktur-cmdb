@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { App, Button, Card, Col, Empty, Form, Input, Modal, Popconfirm, Result, Row, Select, Skeleton, Space, Switch, Table, Tag, Timeline, Typography } from 'antd';
 import dayjs from 'dayjs';
@@ -9,23 +9,21 @@ import {
   APP_STATUS_META,
   LICENSE_STATE_META,
   LICENSE_WARN_DAYS,
+  licenseAttention,
   licenseState,
   type Application,
   type ApplicationDetail,
-  type LicenseState,
 } from '../../../shared/applications';
 import { CRITICALITIES, CRITICALITY_META, RELATION_TYPES, type AssetType, type AuditEntry } from '../../../shared/model';
 import { errorText, http } from '../lib/api';
 import { daysUntil, fieldLabel, fmtDateTime } from '../lib/format';
-import { useInvalidate, usePlants } from '../lib/queries';
+import { useApplications, useInvalidate, usePlants } from '../lib/queries';
 import { useSession } from '../lib/session';
 import { AttachmentsPanel } from '../components/AttachmentsPanel';
 import { DateStringInput } from '../components/DateStringInput';
 import { PageHeader } from '../components/PageHeader';
 import { StatusDot, TypeIcon } from '../components/Simple';
 import { WarrantyDate } from '../components/Tags';
-
-const useApplications = () => useQuery({ queryKey: ['applications'], queryFn: () => http.get<Application[]>('/api/applications') });
 
 function CritTag({ value }: { value: Application['criticality'] }) {
   return <Tag color={CRITICALITY_META[value].color}>{CRITICALITY_META[value].label}</Tag>;
@@ -40,12 +38,14 @@ function LicenseUntil({ app }: { app: Pick<Application, 'licensed' | 'license_va
   return <WarrantyDate value={app.license_valid_until} warnDays={LICENSE_WARN_DAYS} />;
 }
 
-type LicenseFilter = 'licensed' | 'expiring' | 'expired' | 'none';
-const LICENSE_FILTERS: { value: LicenseFilter; label: string; states: LicenseState[] }[] = [
-  { value: 'licensed', label: 'With license', states: ['perpetual', 'valid', 'expiring', 'expired'] },
-  { value: 'expiring', label: `Expires within ${LICENSE_WARN_DAYS} days`, states: ['expiring'] },
-  { value: 'expired', label: 'License expired', states: ['expired'] },
-  { value: 'none', label: 'Without license', states: ['none'] },
+type LicenseFilter = 'licensed' | 'due' | 'expiring' | 'expired' | 'none';
+/** "due", "expiring" and "expired" are the "Needs attention" reasons (retired applications are left out) */
+const LICENSE_FILTERS: { value: LicenseFilter; label: string; test: (a: Application, today: string) => boolean }[] = [
+  { value: 'licensed', label: 'With license', test: (a) => a.licensed },
+  { value: 'due', label: `Expired or expiring within ${LICENSE_WARN_DAYS} days`, test: (a, d) => licenseAttention(a, d) !== null },
+  { value: 'expiring', label: `Expires within ${LICENSE_WARN_DAYS} days`, test: (a, d) => licenseAttention(a, d) === 'expiring' },
+  { value: 'expired', label: 'License expired', test: (a, d) => licenseAttention(a, d) === 'expired' },
+  { value: 'none', label: 'Without license', test: (a) => !a.licensed },
 ];
 
 /** Business applications / IT services and the devices they run on */
@@ -54,15 +54,23 @@ export function ApplicationsPage() {
   const navigate = useNavigate();
   const apps = useApplications();
   const [q, setQ] = useState('');
-  const [license, setLicense] = useState<LicenseFilter>();
+  const [params, setParams] = useSearchParams();
+  const license = LICENSE_FILTERS.find((f) => f.value === params.get('license'))?.value;
+  const setLicense = (v: LicenseFilter | undefined) =>
+    setParams(
+      (p) => {
+        if (v) p.set('license', v);
+        else p.delete('license');
+        return p;
+      },
+      { replace: true },
+    );
   const [editing, setEditing] = useState(false);
   const rows = useMemo(() => {
     const s = q.trim().toLowerCase();
-    const states = LICENSE_FILTERS.find((f) => f.value === license)?.states;
+    const test = LICENSE_FILTERS.find((f) => f.value === license)?.test;
     const day = today();
-    return (apps.data ?? []).filter(
-      (a) => (!s || [a.name, a.owner, a.plant_code, a.description].some((v) => v?.toLowerCase().includes(s))) && (!states || states.includes(licenseState(a, day))),
-    );
+    return (apps.data ?? []).filter((a) => (!s || [a.name, a.owner, a.plant_code, a.description].some((v) => v?.toLowerCase().includes(s))) && (!test || test(a, day)));
   }, [apps.data, q, license]);
 
   return (
@@ -81,7 +89,7 @@ export function ApplicationsPage() {
       <Card>
         <Space wrap style={{ marginBottom: 16 }}>
           <Input allowClear prefix={<SearchOutlined className="muted" />} placeholder="Search name, owner, plant…" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 340 }} />
-          <Select allowClear placeholder="License" value={license} onChange={setLicense} options={LICENSE_FILTERS} style={{ width: 230 }} />
+          <Select allowClear placeholder="License" value={license} onChange={setLicense} options={LICENSE_FILTERS.map(({ value, label }) => ({ value, label }))} style={{ width: 300 }} />
         </Space>
         <Table<Application>
           rowKey="id"

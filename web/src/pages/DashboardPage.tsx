@@ -6,7 +6,7 @@ import { useCertificates } from './CertificatesPage';
 import dayjs from 'dayjs';
 import { ACTIVITY_KIND_META, ASSET_TYPES, firstName, type AssetType } from '../../../shared/model';
 import { useAssetTypes, useDashboard } from '../lib/queries';
-import { AttentionList, attentionLink, useAttention } from '../components/AttentionList';
+import { AttentionList, attentionLink, LicenseAttentionList, useAttention, useLicenseAttention } from '../components/AttentionList';
 import { useSession } from '../lib/session';
 import { daysUntil, fmtDate } from '../lib/format';
 import { PageHeader } from '../components/PageHeader';
@@ -25,6 +25,7 @@ export function DashboardPage() {
   const { data, isLoading } = useDashboard();
   const types = useAssetTypes();
   const attention = useAttention();
+  const licenses = useLicenseAttention();
   const byType = Object.fromEntries((data?.byType ?? []).map((t) => [t.type, t.count])) as Record<string, number>;
   const name = firstName(me.user.displayName) || firstName(me.user.email);
   const certs = useCertificates({});
@@ -73,7 +74,7 @@ export function DashboardPage() {
             <Col xs={24} xl={9}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
                 <Card title="Needs attention">
-                  {!data.upcomingActivities.length && !attention.data?.total ? (
+                  {!data.upcomingActivities.length && !attention.data?.total && !licenses.items.length ? (
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="All good – nothing open" />
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -99,6 +100,7 @@ export function DashboardPage() {
                           </div>
                         );
                       })}
+                      <LicenseAttentionList />
                       <AttentionList />
                     </div>
                   )}

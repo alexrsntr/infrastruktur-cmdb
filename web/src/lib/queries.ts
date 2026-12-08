@@ -16,6 +16,7 @@ import type {
   RackDetail,
   TagCount,
 } from '../../../shared/model';
+import type { Application } from '../../../shared/applications';
 import type { Attachment, PlanDetail } from '../../../shared/attachments';
 import { http, type Query } from './api';
 
@@ -43,6 +44,7 @@ export interface PlantDetail extends Plant {
 }
 
 export const usePlants = () => useQuery({ queryKey: keys.plants, queryFn: () => http.get<Plant[]>('/api/plants') });
+export const useApplications = () => useQuery({ queryKey: ['applications'], queryFn: () => http.get<Application[]>('/api/applications') });
 export const usePlant = (id: string | undefined) =>
   useQuery({ queryKey: keys.plant(id ?? ''), queryFn: () => http.get<PlantDetail>(`/api/plants/${id}`), enabled: !!id });
 export const useBuildings = () => useQuery({ queryKey: keys.buildings, queryFn: () => http.get<Building[]>('/api/buildings') });

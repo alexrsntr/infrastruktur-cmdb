@@ -41,6 +41,13 @@ export function licenseState(app: Pick<Application, 'licensed' | 'license_valid_
   return days <= LICENSE_WARN_DAYS ? 'expiring' : 'valid';
 }
 
+/** "Needs attention" for the license of an application: ends within LICENSE_WARN_DAYS or has ended. Retired applications are ignored. */
+export function licenseAttention(app: Pick<Application, 'status' | 'licensed' | 'license_valid_until'>, today: string): 'expiring' | 'expired' | null {
+  if (app.status === 'retired') return null;
+  const state = licenseState(app, today);
+  return state === 'expiring' || state === 'expired' ? state : null;
+}
+
 export interface Application {
   id: string;
   name: string;

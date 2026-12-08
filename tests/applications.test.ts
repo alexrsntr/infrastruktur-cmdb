@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Express } from 'express';
 import type { Pool } from 'pg';
-import { licenseState } from '../shared/applications';
+import { licenseAttention, licenseState } from '../shared/applications';
 import { login, setupTestApp, type Session } from './helpers';
 
 let app: Express;
@@ -148,6 +148,18 @@ describe('applications', () => {
     expect(at(true, '2026-12-08')).toBe('expiring'); // still valid on its last day
     expect(at(true, '2027-03-08')).toBe('expiring'); // 90 days
     expect(at(true, '2027-03-09')).toBe('valid');
+  });
+
+  it('needs attention for licenses that end within 90 days or have ended, except for retired applications', () => {
+    const at = (status: 'production' | 'planned' | 'retired', until: string | null, licensed = true) =>
+      licenseAttention({ status, licensed, license_valid_until: until }, '2026-12-08');
+    expect(at('production', '2026-12-18')).toBe('expiring');
+    expect(at('planned', '2026-12-18')).toBe('expiring');
+    expect(at('production', '2026-11-30')).toBe('expired');
+    expect(at('retired', '2026-11-30')).toBeNull();
+    expect(at('production', '2031-11-01')).toBeNull();
+    expect(at('production', null)).toBeNull(); // perpetual
+    expect(at('production', null, false)).toBeNull();
   });
 
   it('has licenses in the demo data', async () => {
