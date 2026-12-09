@@ -27,6 +27,41 @@ export interface EmailSettingsDto {
   updatedAt: string | null;
 }
 
+/** One step of the connection check */
+export interface SmtpCheckStep {
+  status: 'ok' | 'failed' | 'skipped';
+  /** duration in milliseconds */
+  ms: number | null;
+  message: string;
+  /** error code, e.g. ENOTFOUND, EAI_AGAIN, ETIMEDOUT, ECONNREFUSED */
+  code: string | null;
+}
+
+/** Result of POST /api/settings/email/check: what the app itself sees on the way to the SMTP server */
+export interface SmtpCheckResult {
+  host: string;
+  port: number;
+  environment: {
+    /** running in Azure App Service */
+    azure: boolean;
+    /** address of the app in the integration subnet (WEBSITE_PRIVATE_IP) – set only with virtual network integration */
+    vnetIp: string | null;
+    /** DNS servers set for the app (app settings WEBSITE_DNS_SERVER / WEBSITE_DNS_ALT_SERVER) */
+    dnsServerSetting: string[];
+    /** name servers of the app's resolver (/etc/resolv.conf) and its search domains */
+    resolvers: string[];
+    searchDomains: string[];
+  };
+  /** host name resolved like the mailer does it (resolver of the operating system) */
+  dns: SmtpCheckStep & { addresses: string[] };
+  /** the same name asked directly at a given DNS server (optional) */
+  dnsServer: (SmtpCheckStep & { server: string; addresses: string[] }) | null;
+  /** TCP connection to host:port and the greeting of the server */
+  tcp: SmtpCheckStep & { address: string | null; banner: string | null };
+  /** what to do next, derived from the steps */
+  hints: string[];
+}
+
 /** Body of PUT /api/settings/email. password: undefined = keep, null = remove, string = set */
 export interface EmailSettingsInput {
   host: string;

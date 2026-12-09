@@ -112,7 +112,11 @@ export function describeMailError(err: unknown): string {
   if (err instanceof MailConfigError) return err.message;
   if (e.message?.includes('ECONNREFUSED'))
     return 'Connection refused – check host and port, and that the app may reach the SMTP server (firewall).';
-  if (e.message?.includes('ENOTFOUND') || e.message?.includes('EAI_AGAIN')) return 'SMTP host name could not be resolved.';
+  const dnsHint = 'Use "Check connection" to see which DNS server the app uses.';
+  const host = (e as { hostname?: string }).hostname;
+  if (e.code === 'EAI_AGAIN' || e.message?.includes('EAI_AGAIN'))
+    return `SMTP host name${host ? ` "${host}"` : ''} could not be resolved: the DNS server did not answer. ${dnsHint}`;
+  if (e.message?.includes('ENOTFOUND')) return `SMTP host name${host ? ` "${host}"` : ''} could not be resolved: the DNS server does not know it. ${dnsHint}`;
   switch (e.code) {
     case 'ECONNREFUSED':
       return 'Connection refused – check host and port, and that the app may reach the SMTP server (firewall).';
@@ -124,7 +128,7 @@ export function describeMailError(err: unknown): string {
       return `Connection to the SMTP server failed or timed out (${e.message ?? e.code}).`;
     case 'ENOTFOUND':
     case 'EDNS':
-      return 'SMTP host name could not be resolved.';
+      return `SMTP host name${host ? ` "${host}"` : ''} could not be resolved. ${dnsHint}`;
     case 'EAUTH':
       return `Authentication failed${e.response ? `: ${e.response}` : ''}. Check username and password (Exchange Online needs SMTP AUTH enabled for the mailbox, or use a relay).`;
     case 'EENVELOPE':

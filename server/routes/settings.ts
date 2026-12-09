@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
@@ -19,6 +20,7 @@ import {
   type StoredSmtpSettings,
 } from '../services/mailer';
 import { ASSET_TYPES_KEY, assetTypeSettingsSchema, loadAssetTypeSettings, normaliseAssetTypeSettings } from '../services/assetTypes';
+import { checkSmtpConnection } from '../services/smtpCheck';
 import { WARRANTY_KEY, isValidTimezone, loadWarrantySettings, localParts, nextRunAt, previewWarranty, runWarrantyJob } from '../services/warrantyNotifications';
 
 const email = z.string().trim().toLowerCase().email('Invalid e-mail address').max(254);
@@ -129,6 +131,41 @@ export function settingsRouter(pool: Pool, config: Config): Router {
       await audit(pool, req, { action: 'settings.test-mail', entityType: 'settings', entityLabel: 'E-mail server (SMTP)', changes: { to, result: 'failed', error: message } });
       throw badRequest(message);
     }
+  });
+
+  /**
+   * "Check connection": resolves the SMTP host and connects to it like the mailer, optionally asks a given DNS server
+   * directly. Defaults to the saved server; nothing is sent.
+   */
+  r.post('/settings/email/check', async (req, res) => {
+    const { settings } = await loadSmtpSettings(pool);
+    const input = parse(
+      z.object({
+        host: z
+          .string()
+          .trim()
+          .max(255)
+          .refine((v) => !v || isIP(v) || /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.?$/i.test(v), 'Enter a host name or an IP address')
+          .optional(),
+        port: z.number().int().min(1).max(65535).optional(),
+        dnsServer: z
+          .string()
+          .trim()
+          .refine((v) => !v || isIP(v) !== 0, 'Enter the IP address of the DNS server')
+          .nullish(),
+      }),
+      req.body ?? {},
+    );
+    const host = input.host || settings.host;
+    if (!host) throw badRequest('Enter the SMTP server first.');
+    const result = await checkSmtpConnection({ host, port: input.port ?? settings.port, dnsServer: input.dnsServer || null });
+    await audit(pool, req, {
+      action: 'settings.smtp-check',
+      entityType: 'settings',
+      entityLabel: 'E-mail server (SMTP)',
+      changes: { host, port: result.port, dns: result.dns.status, ...(result.dnsServer ? { dns_server: `${result.dnsServer.server}: ${result.dnsServer.status}` } : {}), tcp: result.tcp.status },
+    });
+    res.json(result);
   });
 
   // ------------------------------------------------- warranty notifications
