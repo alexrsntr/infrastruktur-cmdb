@@ -24,7 +24,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { CheckCircleOutlined, EyeOutlined, MailOutlined, SaveOutlined, SendOutlined } from '@ant-design/icons';
+import { ApiOutlined, CheckCircleOutlined, EyeOutlined, MailOutlined, SaveOutlined, SendOutlined } from '@ant-design/icons';
 import { ASSET_STATUSES, ASSET_STATUS_META, type Plant } from '../../../../shared/model';
 import {
   SMTP_SECURITY,
@@ -35,6 +35,8 @@ import {
   type NotificationRun,
   type NotificationSettingsDto,
   type RunResult,
+  type SmtpCheckResult,
+  type SmtpCheckStep,
   type SmtpSecurity,
   type WarrantyNotificationSettings,
   type WarrantyPreview,
@@ -95,6 +97,94 @@ function emailRule() {
 // ---------------------------------------------------------------------------
 
 type SmtpForm = Omit<EmailSettingsInput, 'password'> & { password?: string };
+
+const STEP_STATUS: Record<SmtpCheckStep['status'], { color: string; label: string }> = {
+  ok: { color: 'success', label: 'OK' },
+  failed: { color: 'error', label: 'Failed' },
+  skipped: { color: 'default', label: 'Skipped' },
+};
+
+/** "Check connection": what the app itself sees on the way to the SMTP server (DNS, virtual network, port). */
+function SmtpCheckCard({ configured }: { configured: boolean }) {
+  const [dnsServer, setDnsServer] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<SmtpCheckResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const check = async () => {
+    setChecking(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await http.post<SmtpCheckResult>('/api/settings/email/check', dnsServer.trim() ? { dnsServer: dnsServer.trim() } : {}));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const step = (title: string, s: SmtpCheckStep, detail?: string | null) => (
+    <div style={{ marginBottom: 8 }}>
+      <Space size={6} wrap>
+        <Tag color={STEP_STATUS[s.status].color}>{STEP_STATUS[s.status].label}</Tag>
+        <Typography.Text strong>{title}</Typography.Text>
+        {s.ms !== null && <Typography.Text type="secondary">{s.ms} ms</Typography.Text>}
+      </Space>
+      <div style={{ marginTop: 2 }}>
+        <Typography.Text type={s.status === 'failed' ? 'danger' : undefined}>{s.message}</Typography.Text>
+        {detail && (
+          <div>
+            <Typography.Text type="secondary">{detail}</Typography.Text>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const env = result?.environment;
+  return (
+    <Card title="Check connection">
+      <Typography.Paragraph type="secondary">
+        Checks from the app itself whether the saved SMTP server can be resolved (DNS) and reached (port). No e-mail is sent.
+      </Typography.Paragraph>
+      <Space.Compact style={{ width: '100%' }}>
+        <Input value={dnsServer} onChange={(e) => setDnsServer(e.target.value)} placeholder="Also ask this DNS server (optional), e.g. 10.0.0.4" />
+        <Button icon={<ApiOutlined />} loading={checking} disabled={!configured} onClick={check}>
+          Check
+        </Button>
+      </Space.Compact>
+      {error && <Alert style={{ marginTop: 12 }} type="error" showIcon title="Check failed" description={error} />}
+      {result && env && (
+        <div style={{ marginTop: 12 }}>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+            {result.host}:{result.port} ·{' '}
+            {env.azure ? (env.vnetIp ? `App Service with virtual network (address ${env.vnetIp})` : 'App Service without virtual network integration') : 'not on App Service'}
+            {' · DNS: '}
+            {(env.dnsServerSetting.length ? env.dnsServerSetting : env.resolvers).join(', ') || 'unknown'}
+          </Typography.Paragraph>
+          {step('Resolve host name', result.dns)}
+          {result.dnsServer && step(`Ask DNS server ${result.dnsServer.server}`, result.dnsServer)}
+          {step('Connect to the server', result.tcp, result.tcp.banner ? `Greeting: ${result.tcp.banner}` : null)}
+          {result.hints.length > 0 && (
+            <Alert
+              type={result.tcp.status === 'ok' ? 'success' : 'warning'}
+              showIcon
+              title="Next steps"
+              description={
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {result.hints.map((h) => (
+                    <li key={h}>{h}</li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
 
 function SmtpTab() {
   const { me } = useSession();
@@ -238,6 +328,7 @@ function SmtpTab() {
             </Space.Compact>
             {testResult && <Alert style={{ marginTop: 12 }} type={testResult.ok ? 'success' : 'error'} showIcon title={testResult.ok ? 'Test e-mail sent' : 'Sending failed'} description={testResult.text} />}
           </Card>
+          <SmtpCheckCard configured={!!s?.host} />
           <Alert
             type="info"
             showIcon
