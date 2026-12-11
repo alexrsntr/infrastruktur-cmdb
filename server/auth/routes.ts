@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit';
 import { CryptoProvider } from '@azure/msal-node';
 import { z } from 'zod';
 import { roleFromEntraAppRoles, type Role, type RoleSource } from '../../shared/model';
+import { safeReturnTo } from '../../shared/returnTo';
 import type { EntraLoginCheck } from '../../shared/entra';
 import type { Config } from '../config';
 import { audit } from '../lib/audit';
@@ -124,11 +125,6 @@ export async function upsertLoginUser(pool: Pool, config: Config, id: LoginIdent
   }
 }
 
-/** Only pages of this app: browsers read "/\evil.example" and "/<tab>/evil.example" like "//evil.example", another site. */
-export function safeReturnTo(value: unknown): string {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\x00-\x1f]/.test(value)) return '/';
-  return value;
-}
 
 async function establishSession(req: Request, userId: string, method: 'entra' | 'local' | 'dev'): Promise<void> {
   await new Promise<void>((resolve, reject) => req.session.regenerate((err) => (err ? reject(err) : resolve())));

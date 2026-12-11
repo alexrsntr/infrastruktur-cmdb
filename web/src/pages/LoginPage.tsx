@@ -3,6 +3,7 @@ import { Alert, Button, Card, Divider, Form, Input, Space, Spin, Tag, Typography
 import { LockOutlined, LoginOutlined, MailOutlined, UserOutlined, WindowsFilled } from '@ant-design/icons';
 import type { AppConfig } from '../../../shared/model';
 import { ROLE_META } from '../../../shared/model';
+import { safeReturnTo } from '../../../shared/returnTo';
 import { BrandMark } from '../components/BrandMark';
 import { HEADER_BG } from '../theme';
 import { errorText, http } from '../lib/api';
@@ -105,16 +106,6 @@ export function LoginPage({ config }: { config?: AppConfig }) {
   );
 }
 
-/** Only pages of this app: browsers read "/\evil.example" and "/<tab>/evil.example" like "//evil.example", another site. */
-function safeTarget(returnTo: string) {
-  if (!returnTo.startsWith('/') || /[\\\x00-\x1f]/.test(returnTo)) return '/';
-  try {
-    const url = new URL(returnTo, window.location.origin);
-    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : '/';
-  } catch {
-    return '/';
-  }
-}
 
 /** AUTH_MODE=local: e-mail + password, or – on the very first start – creating the administrator account. */
 function LocalLogin({ returnTo, compact = false }: { returnTo: string; compact?: boolean }) {
@@ -134,7 +125,7 @@ function LocalLogin({ returnTo, compact = false }: { returnTo: string; compact?:
     setError(null);
     try {
       await http.post(path, body);
-      window.location.href = safeTarget(returnTo);
+      window.location.href = safeReturnTo(returnTo);
     } catch (e) {
       setError(errorText(e));
       setBusy(false);

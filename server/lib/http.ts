@@ -75,7 +75,7 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   else if (e.type === 'entity.too.large') httpErr = new HttpError(413, 'Request too large');
   else if (e.type && typeof e.status === 'number' && e.status >= 400 && e.status < 500)
     // body parser: malformed JSON, unsupported charset …
-    httpErr = badRequest(e.type === 'entity.parse.failed' ? 'The request body is not valid JSON' : 'Invalid request body');
+    httpErr = new HttpError(e.status, e.type === 'entity.parse.failed' ? 'The request body is not valid JSON' : 'Invalid request body');
   else if ('code' in e) httpErr = fromPg(err as never);
 
   if (!httpErr) {

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Express } from 'express';
 import type { Pool } from 'pg';
 import { login, setupTestApp, type Session } from './helpers';
-import { safeReturnTo } from '../server/auth/routes';
+import { safeReturnTo } from '../shared/returnTo';
 import { diff } from '../server/lib/audit';
 import { toJson } from '../server/services/tabular';
 
@@ -29,7 +29,7 @@ afterAll(async () => {
 
 describe('review fixes', () => {
   it('returns only to pages of this app after signing in', () => {
-    for (const bad of ['//evil.example', '/\\evil.example', '/\t/evil.example', '/\n/evil.example', 'https://evil.example', 'evil'])
+    for (const bad of ['//evil.example', '/\\evil.example', '/\t/evil.example', '/\n/evil.example', '/.//evil.example', '/a/..//evil.example', '/%2e//evil.example', 'https://evil.example', 'evil'])
       expect(safeReturnTo(bad)).toBe('/');
     expect(safeReturnTo('/assets?q=core switch#ports')).toBe('/assets?q=core switch#ports');
   });
