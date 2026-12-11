@@ -25,7 +25,7 @@ German version: **[SETUP.de.md](SETUP.de.md)**
 
 ### 1.1 Prerequisites
 
-* **Node.js 22** or newer (`node --version`)
+* **Node.js 26 LTS** (recommended; 22 or newer works) (`node --version`)
 * **PostgreSQL 14+** (16 recommended) – natively installed or via Docker
 * **git**
 

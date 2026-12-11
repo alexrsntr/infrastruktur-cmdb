@@ -1,0 +1,39 @@
+name: Security check
+
+# Fails (and GitHub e-mails the maintainers) when
+#   - a production dependency has a known vulnerability rated high or critical, or
+#   - the Node.js version of the container image is near its end of life.
+# Runs every Monday, on every change of the dependencies or the Dockerfile on main, and on demand.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - package-lock.json
+      - Dockerfile
+      - .github/workflows/security.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Dependencies and Node.js version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+
+      - name: Known vulnerabilities in production dependencies (high and critical)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Node.js version of the container image is supported
+        run: node scripts/check-node-lts.mjs

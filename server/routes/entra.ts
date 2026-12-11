@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import type { Pool } from 'pg';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { ROLES, roleFromEntraAppRoles, type Role } from '../../shared/model';
 import {

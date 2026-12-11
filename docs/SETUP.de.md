@@ -127,7 +127,7 @@ Hintergründe, Automatisierung und Fehlersuche stehen im englischen Runbook **[A
 
 ### 1.1 Voraussetzungen
 
-* **Node.js 22** oder neuer (`node --version`)
+* **Node.js 26 LTS** (empfohlen; 22 oder neuer läuft) (`node --version`)
 * **PostgreSQL 14+** (16 empfohlen) – lokal installiert oder per Docker
 * **git**
 

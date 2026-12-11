@@ -1,0 +1,33 @@
+# Weekly update proposals as pull requests; CI (tests, build, container smoke test) runs on each of them.
+# Security updates for known vulnerabilities come in addition, as soon as an advisory is published
+# (repository settings → Code security → Dependabot security updates).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # one pull request for all minor and patch updates
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    ignore:
+      # the Node.js major version follows the LTS lines (see scripts/check-node-lts.mjs), not every new major
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

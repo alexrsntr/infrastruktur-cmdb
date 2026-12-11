@@ -3,7 +3,7 @@
 # Ready-made image: ghcr.io/alexrsntr/infrastruktur-cmdb – see docker-compose.yml and the README.
 
 # ---- build: compile server bundle and web UI (platform independent output)
-FROM --platform=$BUILDPLATFORM node:22-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -11,13 +11,13 @@ COPY . .
 RUN npm run build && mkdir -p /data-skel
 
 # ---- runtime dependencies (pure JavaScript, no native modules)
-FROM --platform=$BUILDPLATFORM node:22-alpine AS deps
+FROM --platform=$BUILDPLATFORM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 # ---- runtime
-FROM node:22-alpine
+FROM node:26-alpine
 ENV NODE_ENV=production \
     PORT=3000 \
     AUTH_MODE=local \

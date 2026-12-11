@@ -217,7 +217,7 @@ Actions (automatic deployments), groups and go-live checklist: **[docs/SETUP.md]
 Browser (React 19 + Ant Design 6 + Leaflet)
    │  HTTPS, session cookie (HttpOnly, SameSite=Lax) + CSRF header
    ▼
-Azure App Service (Linux, Node 22) ── Express 5 API + static SPA
+Azure App Service (Linux, Node 26) ── Express 5 API + static SPA
    │   • OIDC auth-code + PKCE via MSAL (client secret OR managed identity as federated credential)
    │   • sessions stored in PostgreSQL (scale-out ready)
    │   • Entra token for PostgreSQL acquired via managed identity, refreshed automatically
@@ -238,7 +238,7 @@ Azure Database for PostgreSQL Flexible Server (Entra-only auth)
 
 To work on the code (not needed to run the CMDB – see [Installation](#installation)):
 
-Prerequisites: Node.js 22+, PostgreSQL 14+ (16 recommended).
+Prerequisites: Node.js 26 LTS (22 or newer works), PostgreSQL 14+ (16 recommended).
 
 ```bash
 # 1. database

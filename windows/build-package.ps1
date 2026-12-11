@@ -2,15 +2,15 @@
 .SYNOPSIS
   Builds the portable Windows test package: Infrastruktur-CMDB-Windows.zip
 .DESCRIPTION
-  Contents: portable Node.js 22 (nodejs.org, SHA-256 verified), PostgreSQL 17 binaries (EnterpriseDB),
+  Contents: portable Node.js 26 LTS (nodejs.org, SHA-256 verified), PostgreSQL 17 binaries (EnterpriseDB),
   the built CMDB with its production dependencies, the launcher and "Start CMDB.cmd" / "Stop CMDB.cmd".
-  Runs on Windows with Node.js 22 and npm (GitHub Actions: windows-latest).
+  Runs on Windows with Node.js 26 and npm (GitHub Actions: windows-latest).
 .EXAMPLE
   ./windows/build-package.ps1 -OutDir C:\temp\cmdb-package
 #>
 param(
   [Parameter(Mandatory = $true)][string]$OutDir,
-  [string]$NodeMajor = '22',
+  [string]$NodeMajor = '26',
   [string]$PostgresMajor = '17'
 )
 $ErrorActionPreference = 'Stop'

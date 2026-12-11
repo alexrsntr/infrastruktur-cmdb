@@ -27,7 +27,7 @@
     "@azure/identity": "^4.14.1",
     "@azure/msal-node": "^7.1.2",
     "@azure/storage-blob": "^12.34.0",
-    "archiver": "^7.0.1",
+    "archiver": "^8.0.0",
     "compression": "^1.8.2",
     "connect-pg-simple": "^10.0.0",
     "exceljs": "^4.4.0",
@@ -47,7 +47,7 @@
     "@ant-design/icons": "^6.1.0",
     "@tanstack/react-query": "^5.90.0",
     "@types/adm-zip": "^0.5.8",
-    "@types/archiver": "^6.0.4",
+    "@types/archiver": "^8.0.0",
     "@types/compression": "^1.8.1",
     "@types/connect-pg-simple": "^7.0.3",
     "@types/express": "^5.0.3",
@@ -56,7 +56,7 @@
     "@types/mailparser": "^3.9.0",
     "@types/multer": "^2.0.0",
     "@types/net-snmp": "^3.23.0",
-    "@types/node": "^22.18.0",
+    "@types/node": "^26.6.12",
     "@types/papaparse": "^5.3.16",
     "@types/pg": "^8.15.0",
     "@types/qrcode": "^1.5.6",
@@ -86,5 +86,14 @@
     "vite": "^7.1.0",
     "vitest": "^5.1.0",
     "world-atlas": "^2.0.2"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "^0.12.5",
+      "uuid": "^11.1.1"
+    },
+    "readdir-glob@3": {
+      "minimatch": "^11.0.12"
+    }
   }
 }

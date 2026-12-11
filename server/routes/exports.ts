@@ -1,5 +1,5 @@
 import { Router, type Request } from 'express';
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import type { Pool } from 'pg';
 import { ASSET_TYPE_KEYS, ASSET_TYPES, RACK_ITEM_KIND_META, can, formatRackUnits, type AssetType, type AssetTypeSettings, type CurrentUser } from '../../shared/model';
 import { requirePermission } from '../auth/context';
@@ -450,7 +450,7 @@ export function exportsRouter(pool: Pool, appName = 'IT Infrastructure'): Router
     res.setHeader('Content-Disposition', `attachment; filename="${exportFilename(label, 'zip' as ExportFormat)}"`);
     res.setHeader('Cache-Control', 'no-store');
 
-    const zip = archiver('zip', { zlib: { level: 6 } });
+    const zip = new ZipArchive({ zlib: { level: 6 } });
     zip.on('warning', (err) => log.warn('export: zip warning', { error: err.message }));
     zip.on('error', (err) => {
       log.error('export: zip failed', { error: err.message });
