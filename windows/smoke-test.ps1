@@ -64,7 +64,10 @@ if ($page.Content -notmatch 'id="root"') { throw 'The web UI is not served' }
 $dash = Invoke-RestMethod "$($run.Base)/api/dashboard" -WebSession $s1
 if ($dash.totals.plants -ne 6 -or $dash.totals.assets -lt 100) { throw "Expected the demo data, got $($dash.totals.plants) plants and $($dash.totals.assets) devices" }
 $demoAssets = $dash.totals.assets
-if (Test-Path (Join-Path $dir 'data/demo-data-pending')) { throw 'The demo data marker was not removed after the first start' }
+# the launcher removes the marker after its own readiness check, which can come a moment after ours
+$demoMarker = Join-Path $dir 'data/demo-data-pending'
+for ($i = 0; $i -lt 30 -and (Test-Path $demoMarker); $i++) { Start-Sleep -Milliseconds 500 }
+if (Test-Path $demoMarker) { throw 'The demo data marker was not removed after the first start' }
 Write-Host "    setup, sign-in, web UI and demo data ($($dash.totals.plants) plants, $demoAssets devices) ok"
 
 Write-Host '==> second double-click while running opens the existing instance'
