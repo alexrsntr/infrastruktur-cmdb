@@ -40,6 +40,11 @@ function startSmtp(): Promise<void> {
       if (auth.username === 'cmdb' && auth.password === PASSWORD) return cb(null, { user: auth.username });
       cb(new Error('Invalid username or password'));
     },
+    onRcptTo(address, _session, cb) {
+      // a mailbox that no longer exists: refused for good
+      if (address.address.startsWith('gone')) return cb(Object.assign(new Error('Mailbox unavailable'), { responseCode: 550 }));
+      cb();
+    },
     onData(stream, session, cb) {
       simpleParser(stream)
         .then((mail) => {
@@ -276,6 +281,34 @@ describe('warranty notifications', () => {
     expect(await logCount()).toBe(before);
 
     await admin.put('/api/settings/email', smtpSettings()).expect(200);
+    const retry = await admin.post('/api/notifications/warranty/run').expect(200);
+    expect(retry.body.run).toMatchObject({ status: 'ok', items: 1 });
+    expect(inbox.some((m) => m.text.includes('prg-esx02'))).toBe(true);
+  });
+
+  it('still mails the other recipients when the server refuses one address, without duplicates later', async () => {
+    await admin.put('/api/settings/notifications', notificationSettings({ recipients: ['gone@example.local', 'it-infra@example.local'] })).expect(200);
+    await setWarranty('prg-esx02', 3);
+    const res = await admin.post('/api/notifications/warranty/run').expect(200);
+    expect(res.body.run).toMatchObject({ status: 'error', items: 1, emails: 1 });
+    expect(res.body.run.error).toMatch(/^Not delivered to gone@example\.local \(.*550/);
+    expect(inbox.map((m) => m.to)).toEqual([['it-infra@example.local']]);
+
+    const again = await admin.post('/api/notifications/warranty/run').expect(200);
+    expect(again.body.run).toMatchObject({ status: 'ok', items: 0, emails: 0 });
+    expect(inbox).toHaveLength(1);
+  });
+
+  it('rolls back when every recipient is refused, so a corrected address still gets the devices', async () => {
+    await admin.put('/api/settings/notifications', notificationSettings({ recipients: ['gone@example.local'], plantRecipients: {} })).expect(200);
+    await setWarranty('prg-esx02', 2);
+    const before = await logCount();
+    const res = await admin.post('/api/notifications/warranty/run').expect(200);
+    expect(res.body.run).toMatchObject({ status: 'error', emails: 0 });
+    expect(res.body.run.error).toMatch(/gone@example\.local/);
+    expect(await logCount()).toBe(before);
+
+    await admin.put('/api/settings/notifications', notificationSettings()).expect(200);
     const retry = await admin.post('/api/notifications/warranty/run').expect(200);
     expect(retry.body.run).toMatchObject({ status: 'ok', items: 1 });
     expect(inbox.some((m) => m.text.includes('prg-esx02'))).toBe(true);

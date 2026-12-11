@@ -16,7 +16,7 @@ import {
 import type { Config } from '../config';
 import type { DbClient } from '../db/pool';
 import { log } from '../lib/log';
-import { describeMailError, escapeHtml, isSmtpConfigured, loadSmtpSettings, readSetting, sendMail } from './mailer';
+import { describeMailError, escapeHtml, isSmtpConfigured, loadSmtpSettings, readSetting, rejectedText, sendEach, sendMail } from './mailer';
 import { localParts } from './warrantyNotifications';
 
 export const CERTIFICATE_KEY = 'notifications.certificates';
@@ -120,7 +120,7 @@ async function overviewDue(db: DbClient, settings: CertificateNotificationSettin
   if (!settings.overviewEnabled || !settings.recipients.length) return false;
   if (force) return true;
   if (isoWeekday(today) !== settings.overviewWeekday) return false;
-  const { rows } = await db.query(`SELECT 1 FROM notification_run WHERE kind = $1 AND status = 'ok' AND local_date = $2 LIMIT 1`, [OVERVIEW_KIND, today]);
+  const { rows } = await db.query(`SELECT 1 FROM notification_run WHERE kind = $1 AND (status = 'ok' OR emails > 0) AND local_date = $2 LIMIT 1`, [OVERVIEW_KIND, today]);
   return !rows[0];
 }
 
@@ -265,6 +265,7 @@ export async function runCertificateJob(
   const client: PoolClient = await pool.connect();
   let emails = 0;
   let reminded = 0;
+  const rejected: { address: string; reason: string }[] = [];
   try {
     await client.query('BEGIN');
     const due = await computeReminders(client, settings, today);
@@ -291,10 +292,15 @@ export async function runCertificateJob(
         byRecipient.get(key)!.items.push(item);
       }
     }
-    for (const r of byRecipient.values()) {
-      await sendMail(config, smtp, { to: r.email, ...renderReminderMail(r.items as unknown as OverviewItem[], mailOpts) });
-      emails++;
-    }
+    // A responsible person whose address the server refuses for good is skipped (and reported); everybody else still
+    // gets the reminder. Any other error rolls back, so the reminders are retried on the next run.
+    const round = await sendEach(
+      [...byRecipient.values()],
+      (r) => r.email,
+      (r) => sendMail(config, smtp, { to: r.email, ...renderReminderMail(r.items as unknown as OverviewItem[], mailOpts) }),
+    );
+    emails += round.sent.length;
+    rejected.push(...round.rejected);
     await client.query('COMMIT');
     reminded = claimed.length;
   } catch (err) {
@@ -309,29 +315,37 @@ export async function runCertificateJob(
 
   // weekly overview to the general recipients
   let overview = false;
+  let overviewRun: string | null = null;
   try {
     const mode = opts.overview ?? 'auto';
     if (mode !== 'skip' && (await overviewDue(pool, settings, today, mode === 'force'))) {
       const items = await overviewItems(pool, settings, today);
       if (items.length) {
-        const overviewRun = await startRun(pool, OVERVIEW_KIND, opts.trigger, today);
+        overviewRun = await startRun(pool, OVERVIEW_KIND, opts.trigger, today);
         const mail = renderOverviewMail(items, settings.overviewDays, mailOpts);
-        for (const to of settings.recipients) {
-          await sendMail(config, smtp, { to, ...mail });
-          emails++;
-        }
-        await finishRun(pool, overviewRun, { status: 'ok', items: items.length, emails: settings.recipients.length });
+        const round = await sendEach(settings.recipients, (to) => to, (to) => sendMail(config, smtp, { to, ...mail }));
+        emails += round.sent.length;
+        rejected.push(...round.rejected);
+        await finishRun(pool, overviewRun, {
+          status: round.rejected.length ? 'error' : 'ok',
+          items: items.length,
+          emails: round.sent.length,
+          error: round.rejected.length ? rejectedText(round.rejected) : null,
+        });
         overview = true;
       }
     }
   } catch (err) {
     const message = describeMailError(err);
     log.error('notifications: certificate overview failed', { error: message });
+    if (overviewRun) await finishRun(pool, overviewRun, { status: 'error', error: message });
     await finishRun(pool, runId, { status: 'error', items: reminded, emails, error: `Overview: ${message}` });
     return { status: 'error', error: message, reminders: reminded, emails, overview: false };
   }
 
-  await finishRun(pool, runId, { status: 'ok', items: reminded, emails });
+  const problem = rejected.length ? rejectedText(rejected) : null;
+  if (problem) log.warn('notifications: some certificate e-mails were refused by the server', { error: problem });
+  await finishRun(pool, runId, { status: problem ? 'error' : 'ok', items: reminded, emails, error: problem });
   if (emails) log.info('notifications: certificate e-mails sent', { reminders: reminded, emails, overview, trigger: opts.trigger });
-  return { status: 'ok', error: null, reminders: reminded, emails, overview };
+  return { status: problem ? 'error' : 'ok', error: problem, reminders: reminded, emails, overview };
 }

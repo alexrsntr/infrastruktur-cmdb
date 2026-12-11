@@ -158,6 +158,46 @@ export async function sendMail(config: Config, s: StoredSmtpSettings, mail: Outg
   }
 }
 
+/** True when the server refused this one recipient for good (unknown mailbox, invalid address) – others can still be mailed. */
+export function isRecipientRejected(err: unknown): boolean {
+  const e = err as { code?: string; command?: string; responseCode?: number } | null;
+  if (e?.code !== 'EENVELOPE') return false;
+  if (e.command === 'API') return true; // address the client library refuses (syntax)
+  return e.command === 'RCPT TO' && (e.responseCode ?? 0) >= 500;
+}
+
+export interface MailRound<T> {
+  sent: T[];
+  /** Recipients the server refused for good, with the reason */
+  rejected: { address: string; reason: string }[];
+}
+
+/**
+ * Sends one e-mail per recipient. A recipient the server refuses for good is skipped, so one outdated address does not
+ * stop everybody else's e-mail. Any other error (server unreachable, authentication, temporary refusal) is thrown at once,
+ * so the caller can roll back and retry later.
+ * Throws as well when every recipient was refused: then nobody got anything and a retry is the right thing.
+ */
+export async function sendEach<T>(recipients: T[], address: (r: T) => string, send: (r: T) => Promise<unknown>): Promise<MailRound<T>> {
+  const round: MailRound<T> = { sent: [], rejected: [] };
+  for (const r of recipients) {
+    try {
+      await send(r);
+      round.sent.push(r);
+    } catch (err) {
+      if (!isRecipientRejected(err)) throw err;
+      round.rejected.push({ address: address(r), reason: describeMailError(err) });
+    }
+  }
+  if (recipients.length && !round.sent.length) throw new Error(rejectedText(round.rejected));
+  return round;
+}
+
+/** Text for the run log: which addresses did not get the e-mail and why. */
+export function rejectedText(rejected: MailRound<unknown>['rejected']): string {
+  return `Not delivered to ${rejected.map((r) => `${r.address} (${r.reason})`).join('; ')}`;
+}
+
 export function escapeHtml(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }

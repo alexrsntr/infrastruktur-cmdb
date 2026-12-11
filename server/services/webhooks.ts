@@ -18,7 +18,7 @@ import { log } from '../lib/log';
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ status: number; text: () => Promise<string> }>;
 
-const LOCK_ID = 727_004;
+const LOCK_ID = 727_006; // own id: 727_004 is the database storage check (scheduler.ts)
 export const MAX_ATTEMPTS = 6;
 const TIMEOUT_MS = 10_000;
 const BATCH = 25;

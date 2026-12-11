@@ -75,6 +75,11 @@ beforeAll(async () => {
     authOptional: true,
     disabledCommands: ['STARTTLS', 'AUTH'],
     logger: false,
+    onRcptTo(address, _session, cb) {
+      // a person who left: the mailbox is gone
+      if (address.address.startsWith('gone')) return cb(Object.assign(new Error('Mailbox unavailable'), { responseCode: 550 }));
+      cb();
+    },
     onData(stream, session, cb) {
       simpleParser(stream)
         .then((mail) => {
@@ -265,6 +270,28 @@ describe('several responsible persons', () => {
       expect(mails).toHaveLength(1);
       expect(mails[0].subject).toMatch(/erp\.example\.com/);
     }
+  });
+
+  it('still reminds the others when the address of one person is gone, and does not send twice', async () => {
+    await admin.put('/api/settings/certificate-notifications', notificationSettings({ recipients: [] })).expect(200);
+    await editor
+      .post('/api/certificates', {
+        name: 'left-company.example.com',
+        expires_on: inDays(5),
+        responsibles: [
+          { name: 'Gone', email: 'gone.person@example.local' },
+          { name: 'Carla', email: 'carla.colleague@example.local' },
+        ],
+      })
+      .expect(201);
+    inbox.length = 0;
+    const run = (await admin.post('/api/notifications/certificates/run', { overview: false }).expect(200)).body as CertificateRunResult;
+    expect(run.status).toBe('error');
+    expect(run.error).toMatch(/^Not delivered to gone\.person@example\.local/);
+    expect(inbox.filter((m) => m.to.includes('carla.colleague@example.local'))).toHaveLength(1);
+
+    await admin.post('/api/notifications/certificates/run', { overview: false }).expect(200);
+    expect(inbox.filter((m) => m.to.includes('carla.colleague@example.local'))).toHaveLength(1);
   });
 
   it('keeps the person of certificates created before (migration 022)', async () => {

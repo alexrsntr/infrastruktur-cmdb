@@ -22,6 +22,9 @@ in the app by an administrator under **Administration → Settings & notificatio
   you to enter it again.
 * **Send a test e-mail** uses the saved settings and shows the SMTP server's error message if it fails
   (connection refused, authentication failed, untrusted certificate, …).
+* **Check connection** shows what the app itself sees on the way to the SMTP server, without sending an e-mail:
+  whether it runs with virtual network integration, which DNS servers it uses, whether the host name resolves
+  (optionally also at a DNS server you enter) and whether the port answers with an SMTP greeting.
 
 ### Which server to use
 
@@ -126,9 +129,13 @@ templates) or the value entered on the tab.
 * **Several instances (scale-out):** a PostgreSQL advisory lock ensures only one instance checks at a time, and
   each device/stage is claimed with `INSERT … ON CONFLICT DO NOTHING` in the `notification_log` table – a device
   is never e-mailed twice even if two runs overlap.
-* **Sending fails:** the whole run is rolled back (nothing is marked as sent), the run is stored with status
-  *Failed* and the error message, and the devices are retried at the next attempt. If some recipients already
-  received the e-mail before the failure, they may receive it again on the retry.
+* **A recipient is refused** (for example the mailbox of a colleague who left – the server answers 5xx to
+  `RCPT TO`): the other recipients still get their e-mail, nothing is sent twice, and the run is stored as
+  *Failed* with "Not delivered to …" so the address can be corrected.
+* **Sending fails** (server unreachable, authentication, every recipient refused): the whole run is rolled back
+  (nothing is marked as sent), the run is stored with status *Failed* and the error message, and the devices are
+  retried at the next attempt. If some recipients already received the e-mail before the failure, they may
+  receive it again on the retry.
 * Set `NOTIFICATIONS_SCHEDULER=false` to disable the scheduler in an instance (e.g. a staging slot).
 
 ## 4. API (administrators only, permission `settings.manage`)
@@ -137,6 +144,7 @@ templates) or the value entered on the tab.
 |---|---|---|
 | GET / PUT | `/api/settings/email` | SMTP settings (`password`: omit = keep, `null` = remove, string = set) |
 | POST | `/api/settings/email/test` | `{ "to": "…" }` – send a test e-mail |
+| POST | `/api/settings/email/check` | `{ "host"?, "port"?, "dnsServer"? }` – check DNS and connection (defaults: saved settings) |
 | GET / PUT | `/api/settings/notifications` | Warranty reminder rules (+ last run, next run) |
 | GET | `/api/notifications/warranty/preview` | Devices and recipients of the next run |
 | POST | `/api/notifications/warranty/run` | Run now |

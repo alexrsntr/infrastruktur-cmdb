@@ -11,7 +11,7 @@ import {
 import type { Config } from '../config';
 import type { DbClient } from '../db/pool';
 import { log } from '../lib/log';
-import { describeMailError, escapeHtml, isSmtpConfigured, loadSmtpSettings, readSetting, sendMail } from './mailer';
+import { describeMailError, escapeHtml, isSmtpConfigured, loadSmtpSettings, readSetting, rejectedText, sendEach, sendMail } from './mailer';
 
 export const WARRANTY_KEY = 'notifications.warranty';
 const KIND = 'warranty';
@@ -278,17 +278,24 @@ export async function runWarrantyJob(pool: Pool, config: Config, opts: { trigger
       }
     }
 
-    const sent: RunResult['sent'] = [];
-    for (const r of recipients) {
-      const items = r.items.filter((i) => claimed.has(i));
-      if (!items.length) continue;
-      const mail = renderWarrantyMail(items, { appName: config.ui.appName, brandName: config.ui.brandName, baseUrl: config.baseUrl });
-      await sendMail(config, smtp, { to: r.email, ...mail });
-      sent.push({ email: r.email, items: items.length });
-    }
+    // A recipient the server refuses for good is skipped (and reported); the others still get their digest.
+    // Any other error rolls everything back, so the devices are retried on the next run.
+    const todo = recipients.map((r) => ({ email: r.email, items: r.items.filter((i) => claimed.has(i)) })).filter((r) => r.items.length);
+    const round = await sendEach(
+      todo,
+      (r) => r.email,
+      (r) => sendMail(config, smtp, { to: r.email, ...renderWarrantyMail(r.items, { appName: config.ui.appName, brandName: config.ui.brandName, baseUrl: config.baseUrl }) }),
+    );
+    const sent: RunResult['sent'] = round.sent.map((r) => ({ email: r.email, items: r.items.length }));
     await client.query('COMMIT');
-    const run = await finishRun(pool, runId, { status: 'ok', items: claimed.size, emails: sent.length });
+    const run = await finishRun(pool, runId, {
+      status: round.rejected.length ? 'error' : 'ok',
+      items: claimed.size,
+      emails: sent.length,
+      error: round.rejected.length ? rejectedText(round.rejected) : null,
+    });
     if (sent.length) log.info('notifications: warranty digest sent', { items: claimed.size, emails: sent.length, trigger: opts.trigger });
+    if (round.rejected.length) log.warn('notifications: some warranty e-mails were refused by the server', { error: run.error });
     return { run, sent };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => undefined);
