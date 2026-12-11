@@ -305,7 +305,9 @@ export function datacentersRouter(pool: Pool): Router {
       }
       // Local administrators change existing entries only: no new or removed rooms, no new buildings
       if (!can(req.user!.role, 'location.write')) {
-        const sameSites = input.sites.length === beforeSites.length && input.sites.every((s) => s.id && s.building_id);
+        const ids = new Set(input.sites.map((s) => s.id));
+        const sameSites =
+          input.sites.length === beforeSites.length && ids.size === beforeSites.length && beforeSites.every((b) => ids.has(b.id)) && input.sites.every((s) => s.building_id);
         if (!sameSites) throw forbidden('You can change the existing rooms, but not add or remove rooms or buildings');
       }
       const sites = await resolveSites(db, req, input.plant_id, input);

@@ -11,6 +11,7 @@ import type { Config } from './config';
 import { csrfProtection, loadUser, requireAuth } from './auth/context';
 import { authRouter } from './auth/routes';
 import { errorHandler, HttpError } from './lib/http';
+import { log } from './lib/log';
 import { locationsRouter } from './routes/locations';
 import { assetsRouter } from './routes/assets';
 import { journalRouter } from './routes/journal';
@@ -102,7 +103,9 @@ export function createApp(pool: Pool, config: Config, deps: AppDeps = {}) {
       await pool.query('SELECT 1');
       res.json({ status: 'ok', db: 'ok' });
     } catch (err) {
-      res.status(503).json({ status: 'error', db: (err as Error).message });
+      // no details for unauthenticated callers (host names, user names); they are in the log
+      log.warn('readiness: database not reachable', { error: (err as Error).message });
+      res.status(503).json({ status: 'error', db: 'error' });
     }
   });
 

@@ -282,9 +282,23 @@ export async function toXlsx(sheets: Sheet[], meta: { title: string; user: strin
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
+/** Internal fields the JSON export only contains when the sheet shows them as a column (IP addresses in the audit log for
+ * administrators, yes – in a device dossier, no; storage keys of files never). */
+const INTERNAL_FIELDS = ['ip', 'storage_key'];
+
 export function toJson(sheets: Sheet[]): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {};
-  for (const sheet of sheets) out[sheet.name] = sheet.rows;
+  for (const sheet of sheets) {
+    const hidden = INTERNAL_FIELDS.filter((f) => !sheet.columns.some((c) => c.key === f));
+    out[sheet.name] = hidden.length
+      ? sheet.rows.map((row) => {
+          if (!row || typeof row !== 'object') return row;
+          const copy = { ...(row as Record<string, unknown>) };
+          for (const f of hidden) delete copy[f];
+          return copy;
+        })
+      : sheet.rows;
+  }
   return out;
 }
 

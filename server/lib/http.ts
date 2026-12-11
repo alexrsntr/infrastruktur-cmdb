@@ -66,11 +66,17 @@ function uniqueMessage(constraint?: string): string | null {
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
   let httpErr: HttpError | null = null;
+  const e = (err && typeof err === 'object' ? err : {}) as { name?: string; code?: string; type?: string; status?: number };
   if (err instanceof HttpError) httpErr = err;
   else if (err instanceof ZodError) httpErr = badRequest('Validation failed', err.issues);
-  else if (err && typeof err === 'object' && 'code' in err) httpErr = fromPg(err as never);
-  else if (err && typeof err === 'object' && 'type' in err && (err as { type: string }).type === 'entity.too.large')
-    httpErr = new HttpError(413, 'Request too large');
+  else if (e.name === 'MulterError')
+    // file uploads (imports, floor plans): too large, too many files, unexpected field
+    httpErr = e.code === 'LIMIT_FILE_SIZE' ? new HttpError(413, 'The file is too large') : badRequest((err as Error).message);
+  else if (e.type === 'entity.too.large') httpErr = new HttpError(413, 'Request too large');
+  else if (e.type && typeof e.status === 'number' && e.status >= 400 && e.status < 500)
+    // body parser: malformed JSON, unsupported charset …
+    httpErr = badRequest(e.type === 'entity.parse.failed' ? 'The request body is not valid JSON' : 'Invalid request body');
+  else if ('code' in e) httpErr = fromPg(err as never);
 
   if (!httpErr) {
     log.error('unhandled error', {

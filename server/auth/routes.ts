@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import type { Pool } from 'pg';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { CryptoProvider } from '@azure/msal-node';
 import { z } from 'zod';
 import { roleFromEntraAppRoles, type Role, type RoleSource } from '../../shared/model';
@@ -124,8 +124,9 @@ export async function upsertLoginUser(pool: Pool, config: Config, id: LoginIdent
   }
 }
 
-function safeReturnTo(value: unknown): string {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/';
+/** Only pages of this app: browsers read "/\evil.example" and "/<tab>/evil.example" like "//evil.example", another site. */
+export function safeReturnTo(value: unknown): string {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\x00-\x1f]/.test(value)) return '/';
   return value;
 }
 

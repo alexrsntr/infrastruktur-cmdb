@@ -143,14 +143,14 @@
       "type": "securestring",
       "defaultValue": "[concat(newGuid(), newGuid())]",
       "metadata": {
-        "description": "Generated automatically – leave as is."
+        "description": "Generated automatically on the first deployment. When you deploy again to an existing installation, enter the current value of SESSION_SECRET (web app → Environment variables), otherwise everybody is signed out."
       }
     },
     "settingsEncryptionKey": {
       "type": "securestring",
       "defaultValue": "[concat(newGuid(), newGuid())]",
       "metadata": {
-        "description": "Generated automatically – leave as is."
+        "description": "Generated automatically on the first deployment. When you deploy again to an existing installation, enter the current value of SETTINGS_ENCRYPTION_KEY (web app → Environment variables): a new value makes the stored SMTP, Microsoft Entra and discovery passwords unreadable."
       }
     },
     "containerImage": {
@@ -564,6 +564,28 @@
             }
           ]
         }
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+      "apiVersion": "2023-12-01",
+      "name": "[concat(variables('appName'), '/scm')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('appName'))]"
+      ],
+      "properties": {
+        "allow": false
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+      "apiVersion": "2023-12-01",
+      "name": "[concat(variables('appName'), '/ftp')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', variables('appName'))]"
+      ],
+      "properties": {
+        "allow": false
       }
     },
     {

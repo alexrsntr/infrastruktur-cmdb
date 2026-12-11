@@ -129,7 +129,7 @@ export function parseAssetFilters(query: Record<string, unknown>): AssetFilters 
     tag: queryString(query.tag),
     warrantyBefore,
     placed: placed === 'yes' || placed === 'no' ? placed : undefined,
-    sort: SORTABLE[sort] ? sort : 'name',
+    sort: Object.hasOwn(SORTABLE, sort) ? sort : 'name',
     order: queryString(query.order)?.toLowerCase().startsWith('desc') ? 'desc' : 'asc',
   };
 }

@@ -12,6 +12,8 @@ export interface AuditInput {
 }
 
 const IGNORED_FIELDS = new Set(['updated_at', 'created_at', 'updated_by', 'created_by', 'plan_image']);
+/** Real columns ending in _name; other *_name fields are joined display values (plant_name, building_name …) */
+const NAME_COLUMNS = new Set(['common_name', 'display_name', 'file_name']);
 
 function normalise(v: unknown): unknown {
   if (v instanceof Date) return v.toISOString();
@@ -24,7 +26,7 @@ export function diff(before: Record<string, unknown>, after: Record<string, unkn
   const out: Record<string, { from: unknown; to: unknown }> = {};
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of keys) {
-    if (IGNORED_FIELDS.has(key) || key.endsWith('_name') || key.endsWith('_count')) continue;
+    if (IGNORED_FIELDS.has(key) || (key.endsWith('_name') && !NAME_COLUMNS.has(key)) || key.endsWith('_count')) continue;
     if (!(key in after)) continue;
     const a = normalise(before[key]);
     const b = normalise(after[key]);

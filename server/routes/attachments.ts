@@ -61,7 +61,7 @@ export function detectFile(buf: Buffer, fileName: string): Detected {
     img = null;
   }
   if (img && img.width > 0 && img.height > 0) return { contentType: img.mime, width: img.width, height: img.height, isImage: true };
-  if (buf.length >= 6 && (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')) {
+  if (buf.length >= 10 && (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')) {
     return { contentType: 'image/gif', width: buf.readUInt16LE(6), height: buf.readUInt16LE(8), isImage: true };
   }
   if (buf.length >= 5 && buf.toString('ascii', 0, 5) === '%PDF-') return { contentType: 'application/pdf', width: null, height: null, isImage: false };

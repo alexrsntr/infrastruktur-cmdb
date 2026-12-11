@@ -105,8 +105,15 @@ export function LoginPage({ config }: { config?: AppConfig }) {
   );
 }
 
+/** Only pages of this app: browsers read "/\evil.example" and "/<tab>/evil.example" like "//evil.example", another site. */
 function safeTarget(returnTo: string) {
-  return returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/';
+  if (!returnTo.startsWith('/') || /[\\\x00-\x1f]/.test(returnTo)) return '/';
+  try {
+    const url = new URL(returnTo, window.location.origin);
+    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : '/';
+  } catch {
+    return '/';
+  }
 }
 
 /** AUTH_MODE=local: e-mail + password, or – on the very first start – creating the administrator account. */
