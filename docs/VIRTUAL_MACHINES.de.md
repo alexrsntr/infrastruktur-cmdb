@@ -6,16 +6,20 @@
 ## Ziel
 
 Virtuelle Maschinen laufen verteilt auf VMware vSphere, Hyper-V, HPE VM Essentials, Azure und Google Cloud.
-Keine einzelne Plattform kennt alle VMs. Zusammen kennen sie aber fast alle:
+Keine einzelne Plattform kennt alle VMs. **Die Hypervisoren werden bewusst nicht einzeln abgefragt.** Stattdessen werden
+wenige zentrale Tools abgefragt, die zusammen fast alle VMs kennen:
 
 | Quelle | Was sie über eine VM weiß |
 | --- | --- |
 | **Active Directory** | Computerobjekt, OU, Betriebssystem, letzte Anmeldung (Windows, meist der größte Bestand) |
-| **Azure** | Cloud-VMs mit Größe, Region, Subscription, Tags, Power-State |
+| **Azure Arc** | nahezu alle Server außerhalb von Azure, mit Verbindungsstatus, OS, Hardware-Hersteller/-Modell (daraus die Plattform), Kernen, RAM, Agent |
+| **Azure** | native Azure-VMs mit Größe, Region, Subscription, Tags, Power-State |
 | **Patch-Management** (ManageEngine Endpoint Central / Patch Manager Plus) | Agent, letzter Kontakt, fehlende Patches, OS, IP |
 | **Backup** (Rubrik Security Cloud) | geschützte VMs je Plattform (vSphere, Hyper-V, Azure, GCP …), SLA, letzter Snapshot |
 
 Die CMDB fragt diese Quellen regelmäßig ab und **führt die Funde über den Namen zu genau einem VM-Eintrag zusammen**.
+**Jede Quelle zählt gleich:** Wo eine VM zuerst auftaucht, wird sie einmal angelegt. Alle anderen Quellen werden ihr
+über den Namen zugeordnet.
 Pro VM ist sichtbar, **in welchen Tools sie vorkommt und wo sie fehlt**, zum Beispiel „nicht im Backup“,
 „kein Patch-Agent“ oder „nur noch im AD, evtl. gelöscht“.
 
@@ -28,8 +32,8 @@ Pro VM ist sichtbar, **in welchen Tools sie vorkommt und wo sie fehlt**, zum Bei
      - Beziehungen (`läuft auf` Host, `hängt ab von`) und Anwendungen
      - Journal, Anhänge, Audit, Export und Datenqualität
 2. **Das vorhandene Discovery-Modul wird erweitert**, es entsteht kein Parallelsystem.
-   - Quellen (`discovery_source`) bekommen neue Arten: `azure`, `manageengine`, `rubrik`.
-     Später kommen `vcenter`, `hpe_vme`, `gcp` und `push` dazu.
+   - Quellen (`discovery_source`) bekommen neue Arten: `azure` (Azure Arc und Azure-VMs), `manageengine`, `rubrik`.
+     Optional kommt später `push` für Sonderfälle dazu.
    - Jeder Fund einer Quelle ist eine **Beobachtung** (`discovery_item`) mit Schlüssel, Rohdaten, erstem und letztem
      Sehen und dem verknüpften Gerät.
    - Läufe, Zeitplan, verschlüsselte Zugangsdaten und Audit werden wiederverwendet.
@@ -75,9 +79,10 @@ Daraus folgen zwei Regeln, beide in den Einstellungen anpassbar:
    - Name eines physischen Servers
    - abweichender Backup-Name
    - unbekanntes Standortkürzel
-4. **Automatisch anlegen**, wenn eine Quelle sicher eine VM meldet:
-   - Azure, Rubrik und später die Hypervisoren
-   - AD und Patch-Management dann, wenn der Name dem VM-Muster entspricht
+4. **Automatisch anlegen, egal aus welcher Quelle**, wenn der Fund sicher eine VM ist:
+   - der Name entspricht dem VM-Muster (gilt für AD, Arc, Patch-Management und Backup gleichermaßen)
+   - oder die Quelle meldet virtuelle Hardware: Arc-Hersteller/-Modell wie „VMware“, „Virtual Machine“, „QEMU/KVM“,
+     ein Rubrik-VM-Objekt oder eine Azure-VM
    - Je Quelle abschaltbar.
 5. **Verschwinden**
    - Meldet eine Quelle eine VM nicht mehr, wird das mit Datum vermerkt.
@@ -90,7 +95,8 @@ Daraus folgen zwei Regeln, beide in den Einstellungen anpassbar:
 | Backup | alle VMs, außer „Backup erforderlich = Nein“ |
 | Patch-Management | alle VMs, außer „vom Patchen ausgenommen“ |
 | Active Directory | Windows-VMs |
-| Azure | Azure-VMs |
+| Azure Arc | alle VMs außerhalb von Azure, außer „von Arc ausgenommen“ |
+| Azure | native Azure-VMs |
 
 Anzeige: als farbige Chips in der Liste (gefunden · veraltet · fehlt · nicht erwartet), als Kacheln oben auf der Seite
 und später als Einträge in „Needs attention“ auf der Startseite.
@@ -103,21 +109,23 @@ Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz lau
 | Quelle | Schnittstelle | Anmeldung |
 | --- | --- | --- |
 | Active Directory | LDAPS (vorhandener Konnektor, je Domäne eine Quelle) | Dienstkonto mit Leserechten |
-| Azure | Azure Resource Graph (`management.azure.com`) | **Managed Identity** der Web-App mit Rolle *Reader*: kein Passwort |
+| Azure Arc + Azure | Azure Resource Graph (`management.azure.com`): `microsoft.hybridcompute/machines` und `microsoft.compute/virtualmachines` in **einer** Abfrage über alle Subscriptions | **Managed Identity** der Web-App mit Rolle *Reader*: kein Passwort |
 | ManageEngine (Cloud) | REST `/api/1.4/som/computers`, `/api/1.4/patch/allsystems` | Zoho OAuth (Refresh-Token, regionale Domain), nur `READ`-Scopes |
 | ManageEngine (On-Prem) | dieselbe REST-API am eigenen Server | API-Token eines Benutzers mit Leserechten |
 | Rubrik Security Cloud | GraphQL `https://<org>.my.rubrik.com/api/graphql` | Service-Account (Client-ID/Secret) mit Nur-Lese-Rolle |
-| später: vCenter | REST `/api/vcenter/vm` | Benutzer mit Leserechten |
-| später: HPE VM Essentials | REST `/api/instances` (Morpheus-basiert) | Bearer-Token |
-| später: Google Cloud | Cloud Asset Inventory bzw. Compute `aggregatedList` | Workload Identity Federation, ohne Schlüsseldatei |
-| später: Hyper-V | Push-API + PowerShell-Collector auf den Hosts/Clustern | API-Token der CMDB |
+| optional: Push-API | Eigene Skripte melden VMs, die in keinem zentralen Tool stehen | API-Token der CMDB |
+
+**Plattform ohne Hypervisor-Abfrage:** Die Plattform wird aus dem Hardware-Hersteller und -Modell in Azure Arc abgeleitet
+(z. B. „VMware, Inc.“ → VMware vSphere, „Microsoft Corporation / Virtual Machine“ → Hyper-V, KVM/QEMU → HPE VM Essentials,
+Google → Google Cloud), ergänzt um den Objekttyp in Rubrik (vSphere-VM, Hyper-V-VM, Azure-VM, GCP-Instanz). Die genauen
+Feldnamen (`properties.detectedProperties`) werden vorab im Resource Graph Explorer geprüft.
 
 ## Netzwerk und Sicherheit
 
 - Die Web-App erreicht On-Prem-Systeme über das Firmennetz (VNet-Integration, VPN/ExpressRoute).
   - Benötigt werden Firewall-Freigaben zu den Domain Controllern (636), zum ManageEngine-Server und später zu vCenter.
 - Ausgehend ins Internet:
-  - immer `management.azure.com`
+  - immer `management.azure.com` (Arc und Azure-VMs)
   - je nach Variante die ManageEngine-Cloud
   - die Rubrik-Security-Cloud-Adresse
 - Zugangsdaten werden AES-256-GCM-verschlüsselt gespeichert und nie zurückgegeben oder geloggt.
@@ -127,7 +135,7 @@ Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz lau
 ## Oberfläche
 
 1. **VMs** (neuer Menüpunkt)
-   - Liste mit Kacheln: Gesamt, nicht im Backup, kein Patch-Agent, nur im AD, zu prüfen.
+   - Liste mit Kacheln: Gesamt, nicht in Arc, nicht im Backup, kein Patch-Agent, nur noch veraltete Einträge, zu prüfen.
    - Filter: Werk, Plattform, Lücke.
    - Chips „Gefunden in“ je Quelle.
 2. **VM-Detail**
@@ -144,9 +152,10 @@ Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz lau
    - Datenmodell und Zusammenführung, Namensregeln
    - VM-Liste, Detailkarten, Quellen-Seite und Prüf-Liste
    - Getestet mit Testdaten, ohne externe Systeme
-2. **Konnektoren**: Active Directory (erweitert), Azure, ManageEngine (Cloud und On-Prem), Rubrik Security Cloud.
+2. **Konnektoren**: Active Directory (erweitert), Azure Arc + Azure, ManageEngine (Cloud und On-Prem), Rubrik Security Cloud.
 3. **Lücken und Hinweise**: Regeln, Ausnahmen, „Needs attention“, optional eine Mail-Zusammenfassung.
-4. **Weitere Plattformen**: vCenter, Hyper-V-Collector (Push-API), HPE VM Essentials, Google Cloud.
+4. **Optional**: Push-API für Sonderfälle. Direkte Abfragen von vCenter, Hyper-V oder HPE VM Essentials sind nicht
+   geplant, weil Arc, AD, Patch-Management und Backup die VMs zentral liefern.
 
 ## Offene Punkte
 
