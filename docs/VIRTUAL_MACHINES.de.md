@@ -1,0 +1,157 @@
+# VM-Inventar – Architektur und Plan
+
+> Status: **Entwurf zur Freigabe**. Es ist noch nichts umgesetzt.
+> Dieses Dokument beschreibt den geplanten Ausbau auf dem Branch `feature/virtual-machines`.
+
+## Ziel
+
+Virtuelle Maschinen laufen verteilt auf VMware vSphere, Hyper-V, HPE VM Essentials, Azure und Google Cloud.
+Keine einzelne Plattform kennt alle VMs. Zusammen kennen sie aber fast alle:
+
+| Quelle | Was sie über eine VM weiß |
+| --- | --- |
+| **Active Directory** | Computerobjekt, OU, Betriebssystem, letzte Anmeldung (Windows, meist der größte Bestand) |
+| **Azure** | Cloud-VMs mit Größe, Region, Subscription, Tags, Power-State |
+| **Patch-Management** (ManageEngine Endpoint Central / Patch Manager Plus) | Agent, letzter Kontakt, fehlende Patches, OS, IP |
+| **Backup** (Rubrik Security Cloud) | geschützte VMs je Plattform (vSphere, Hyper-V, Azure, GCP …), SLA, letzter Snapshot |
+
+Die CMDB fragt diese Quellen regelmäßig ab und **führt die Funde über den Namen zu genau einem VM-Eintrag zusammen**.
+Pro VM ist sichtbar, **in welchen Tools sie vorkommt und wo sie fehlt**, zum Beispiel „nicht im Backup“,
+„kein Patch-Agent“ oder „nur noch im AD, evtl. gelöscht“.
+
+## Grundentscheidungen
+
+1. **Eine VM ist ein Gerät vom Typ `vm`.** Den Gerätetyp gibt es schon, er wird nur ergänzt.
+   - Neues Feld **Plattform**: VMware vSphere, Hyper-V, HPE VM Essentials, Azure, Google Cloud, Sonstige.
+   - Damit funktionieren alle vorhandenen Funktionen auch für VMs:
+     - Werke und Rechte je Werk
+     - Beziehungen (`läuft auf` Host, `hängt ab von`) und Anwendungen
+     - Journal, Anhänge, Audit, Export und Datenqualität
+2. **Das vorhandene Discovery-Modul wird erweitert**, es entsteht kein Parallelsystem.
+   - Quellen (`discovery_source`) bekommen neue Arten: `azure`, `manageengine`, `rubrik`.
+     Später kommen `vcenter`, `hpe_vme`, `gcp` und `push` dazu.
+   - Jeder Fund einer Quelle ist eine **Beobachtung** (`discovery_item`) mit Schlüssel, Rohdaten, erstem und letztem
+     Sehen und dem verknüpften Gerät.
+   - Läufe, Zeitplan, verschlüsselte Zugangsdaten und Audit werden wiederverwendet.
+3. **Die CMDB bleibt führend.**
+   - Quellen füllen nur **leere** Felder; gepflegte Werte werden nie überschrieben.
+   - Abweichungen zwischen den Quellen werden angezeigt, aber nicht automatisch übernommen.
+   - Eine VM wird nie automatisch gelöscht oder ausgemustert.
+
+## Namenskonvention und Werk
+
+VM-Namen folgen einem festen Schema ohne Trennzeichen:
+
+```
+MUC VM SQL02   →   MUCVMSQL02
+│   │  └─ Funktion / laufende Nummer
+│   └──── Kennung „VM“
+└──────── Standortkürzel (= Werkskürzel in der CMDB)
+```
+
+Daraus folgen zwei Regeln, beide in den Einstellungen anpassbar:
+
+- **Werk aus den ersten drei Zeichen.**
+  - Das Kürzel wird mit den Werkskürzeln der CMDB verglichen; Cloud-Regionen können ebenfalls als Standort gepflegt sein.
+  - Ein unbekanntes Kürzel landet in „Zu prüfen“ und wird nicht geraten.
+- **VM-Erkennung über das Namensmuster.**
+  - Standardmuster: `^[A-Z0-9]{3}VM`.
+  - Passt der Name, ist der Fund sicher eine VM, auch wenn er nur aus dem AD kommt.
+  - Namen ohne `VM`, z. B. physische Hyper-V-Hosts, werden nicht als VM angelegt, sondern mit vorhandenen Servern
+    verknüpft oder zur Prüfung vorgelegt.
+
+## Zusammenführung („eine eindeutige VM“)
+
+1. **Name normalisieren**
+   - Großbuchstaben, Domain abschneiden (`mucvmsql02.corp.example.com` → `MUCVMSQL02`).
+   - Zusätze wie ` (old)` entfernen; bei Azure den Rechnernamen aus dem OS-Profil bevorzugen.
+2. **Abgleich in fester Reihenfolge**
+   1. Fester Link: Einmal manuell zugeordnet, bleibt die Zuordnung.
+   2. Eindeutige Plattform-ID: Azure-Resource-ID, vSphere-UUID, GCP-ID.
+   3. Eindeutiger normalisierter Name unter den VMs.
+   4. Sonst: **Zu prüfen**.
+3. **Konflikte werden nie automatisch zusammengeführt**, sondern vorgelegt:
+   - gleicher Name in zwei AD-Domänen
+   - Name eines physischen Servers
+   - abweichender Backup-Name
+   - unbekanntes Standortkürzel
+4. **Automatisch anlegen**, wenn eine Quelle sicher eine VM meldet:
+   - Azure, Rubrik und später die Hypervisoren
+   - AD und Patch-Management dann, wenn der Name dem VM-Muster entspricht
+   - Je Quelle abschaltbar.
+5. **Verschwinden**
+   - Meldet eine Quelle eine VM nicht mehr, wird das mit Datum vermerkt.
+   - Nach einer einstellbaren Frist erscheint der Hinweis „evtl. gelöscht“.
+
+## Lücken („wo fehlt die VM?“)
+
+| Erwartet in | für |
+| --- | --- |
+| Backup | alle VMs, außer „Backup erforderlich = Nein“ |
+| Patch-Management | alle VMs, außer „vom Patchen ausgenommen“ |
+| Active Directory | Windows-VMs |
+| Azure | Azure-VMs |
+
+Anzeige: als farbige Chips in der Liste (gefunden · veraltet · fehlt · nicht erwartet), als Kacheln oben auf der Seite
+und später als Einträge in „Needs attention“ auf der Startseite.
+
+## Konnektoren
+
+Alle Konnektoren arbeiten **nur lesend**, mit eigenem Dienstkonto, Zeitlimits und Seitenweise-Abruf.
+Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz laufen.
+
+| Quelle | Schnittstelle | Anmeldung |
+| --- | --- | --- |
+| Active Directory | LDAPS (vorhandener Konnektor, je Domäne eine Quelle) | Dienstkonto mit Leserechten |
+| Azure | Azure Resource Graph (`management.azure.com`) | **Managed Identity** der Web-App mit Rolle *Reader*: kein Passwort |
+| ManageEngine (Cloud) | REST `/api/1.4/som/computers`, `/api/1.4/patch/allsystems` | Zoho OAuth (Refresh-Token, regionale Domain), nur `READ`-Scopes |
+| ManageEngine (On-Prem) | dieselbe REST-API am eigenen Server | API-Token eines Benutzers mit Leserechten |
+| Rubrik Security Cloud | GraphQL `https://<org>.my.rubrik.com/api/graphql` | Service-Account (Client-ID/Secret) mit Nur-Lese-Rolle |
+| später: vCenter | REST `/api/vcenter/vm` | Benutzer mit Leserechten |
+| später: HPE VM Essentials | REST `/api/instances` (Morpheus-basiert) | Bearer-Token |
+| später: Google Cloud | Cloud Asset Inventory bzw. Compute `aggregatedList` | Workload Identity Federation, ohne Schlüsseldatei |
+| später: Hyper-V | Push-API + PowerShell-Collector auf den Hosts/Clustern | API-Token der CMDB |
+
+## Netzwerk und Sicherheit
+
+- Die Web-App erreicht On-Prem-Systeme über das Firmennetz (VNet-Integration, VPN/ExpressRoute).
+  - Benötigt werden Firewall-Freigaben zu den Domain Controllern (636), zum ManageEngine-Server und später zu vCenter.
+- Ausgehend ins Internet:
+  - immer `management.azure.com`
+  - je nach Variante die ManageEngine-Cloud
+  - die Rubrik-Security-Cloud-Adresse
+- Zugangsdaten werden AES-256-GCM-verschlüsselt gespeichert und nie zurückgegeben oder geloggt.
+- Nur Admins dürfen Quellen anlegen. Automatische Anlagen stehen im Audit-Log mit der Quelle als Auslöser.
+- Die TLS-Prüfung ist immer aktiv. Für interne CAs wird ein CA-Zertifikat hinterlegt, statt die Prüfung abzuschalten.
+
+## Oberfläche
+
+1. **VMs** (neuer Menüpunkt)
+   - Liste mit Kacheln: Gesamt, nicht im Backup, kein Patch-Agent, nur im AD, zu prüfen.
+   - Filter: Werk, Plattform, Lücke.
+   - Chips „Gefunden in“ je Quelle.
+2. **VM-Detail**
+   - Die normale Geräteseite, ergänzt um je eine Karte pro Quelle mit den wichtigsten Fakten und einem Link ins Tool.
+   - Dazu ein Feldvergleich, in dem Abweichungen markiert sind.
+3. **Quellen & Prüfung**
+   - Status je Quelle: letzter Lauf, Anzahl, Warnungen wie ablaufende Secrets.
+   - Liste „Zu prüfen“ mit Vorschlag und Ein-Klick-Aktionen: Zusammenführen, Getrennt lassen, Ignorieren,
+     Werk wählen.
+
+## Phasen
+
+1. **Fundament**
+   - Datenmodell und Zusammenführung, Namensregeln
+   - VM-Liste, Detailkarten, Quellen-Seite und Prüf-Liste
+   - Getestet mit Testdaten, ohne externe Systeme
+2. **Konnektoren**: Active Directory (erweitert), Azure, ManageEngine (Cloud und On-Prem), Rubrik Security Cloud.
+3. **Lücken und Hinweise**: Regeln, Ausnahmen, „Needs attention“, optional eine Mail-Zusammenfassung.
+4. **Weitere Plattformen**: vCenter, Hyper-V-Collector (Push-API), HPE VM Essentials, Google Cloud.
+
+## Offene Punkte
+
+- Welches ManageEngine-Produkt in welcher Variante im Einsatz ist: Endpoint Central oder Patch Manager Plus,
+  Cloud oder On-Prem. Beide Varianten werden unterstützt.
+- Ob das Namensmuster `XXX` + `VM` ausnahmslos gilt oder ob es Altnamen gibt.
+- Ob es weitere AD-Domänen gibt und ob die Azure-VMs in einem oder mehreren Tenants liegen.
+- Wer Lese-Konten für Rubrik, ManageEngine und die Azure-Rolle *Reader* einrichtet.
