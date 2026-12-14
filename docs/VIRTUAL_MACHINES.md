@@ -31,6 +31,7 @@ the cases that are not clear.
 5. The CMDB keeps its values: sources only fill **empty** fields (FQDN, OS, IP, platform, vCPU, RAM) and
    move "last seen" forward. Differences are shown, never written.
 6. A VM a source no longer reports is marked "no longer reported since …" – nothing is ever deleted or retired.
+   A run that could only read part of the data (or nothing at all) never marks VMs as missing.
 7. Never merged automatically (→ review): the same name in two AD domains, several VMs with the name, a name that
    belongs to a physical device, an unknown location code, names with an addition.
 
@@ -48,7 +49,8 @@ with a hint what to do when it fails. Nothing is stored by the check.
 ### Active Directory
 
 * A normal domain user is enough (read access to computer objects), e.g. `svc-cmdb-read`.
-* URL `ldaps://<domain controller>:636`, search base `DC=corp,DC=example,DC=com`, one source per domain.
+* URL `ldaps://<domain controller>:636` (LDAPS only – the password is never sent unencrypted), search base
+  `DC=corp,DC=example,DC=com`, one source per domain.
 * The web app must reach the domain controller on **636/TCP** and resolve its name
   (in Azure: VNet DNS servers that resolve the on-premises zone, firewall / NSG rule from the integration subnet).
 * Domain controller certificate from an internal CA → paste the CA certificate (PEM) into the source.
@@ -83,10 +85,10 @@ az role assignment create --assignee <principalId> --role Reader \
    accounts URL of the same data centre (`https://accounts.zoho.eu`), client ID, secret, refresh token.
 
 **On-premises:** *Admin → Integrations → API Explorer → Authentication* → API token of a technician with read rights;
-URL `https://<server>:8383`; outbound 8383/TCP from the web app; CA certificate if the server uses an internal CA.
+URL `https://<server>:8383` (HTTPS only); outbound 8383/TCP from the web app; CA certificate if the server uses an internal CA.
 
 Field names differ between products and builds: everything that cannot be read becomes a **warning of the run**
-(VMs → Sources & review → Runs), the VMs are merged anyway. *Raw data* on the device page shows the exact record.
+(VMs → Sources & review → Runs), the VMs are merged anyway. *Raw data* on the device page (administrators) shows the exact record.
 
 ### Backup (Rubrik Security Cloud)
 
@@ -100,7 +102,7 @@ are not available, only names are read.
 
 ### Push API
 
-Create a source of kind *Push API* and an API token with role *Editor*, then send the complete list:
+Create a source of kind *Push API* and an API token with role *Editor* **without plant restriction**, then send the complete list:
 
 ```bash
 curl -X PUT -H "Authorization: Bearer cmdb_…" -H "Content-Type: application/json" \
@@ -108,7 +110,7 @@ curl -X PUT -H "Authorization: Bearer cmdb_…" -H "Content-Type: application/js
   -d '{"items":[{"name":"MUCVMSQL02","os":"Windows Server 2022","platform":"Hyper-V","vcpu":4,"ram_gb":16}],"complete":true}'
 ```
 
-`complete: true` marks VMs missing from the list as "no longer reported". Fields: `key`, `name`, `fqdn`, `os`,
+`complete: true` marks VMs missing from the list as "no longer reported" (an empty list never does). Fields: `key`, `name`, `fqdn`, `os`,
 `ip`, `platform`, `virtual`, `vcpu`, `ram_gb`, `power` (`on`/`off`), `health` (`ok`/`warn`/`bad`), `health_note`,
 `last_activity`, `url`, `facts` (`[["Label","Value"], …]`).
 

@@ -89,7 +89,7 @@ export function GapText({ gaps, inline }: { gaps: VmGap[]; inline?: boolean }) {
 
 /** Dashboard: what the VM inventory found missing (only when VM sources exist) */
 export function VmAttentionCard() {
-  const q = useQuery({ queryKey: ['vms', 'summary'], queryFn: () => http.get<VmListResponse>('/api/vms'), staleTime: 60_000 });
+  const q = useQuery({ queryKey: ['vms', 'summary'], queryFn: () => http.get<VmListResponse>('/api/vms', { summary: true }), staleTime: 60_000 });
   const c = q.data?.counts;
   if (!q.data?.active_categories.length || !c) return null;
   const rows: [string, number, string, string][] = (

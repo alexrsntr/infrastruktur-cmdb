@@ -9,6 +9,8 @@ import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
 import type { HttpRequest, HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
 import { runDueVmSources } from '../server/vms/service';
+import { MergeContext, mergeFindings } from '../server/vms/merge';
+import { withTransaction } from '../server/db/pool';
 import { vmChips } from '../server/routes/vms';
 import { DEFAULT_VM_SETTINGS, looksLikeVm, normalizeVmName, platformFromHardware, type VmListResponse, type VmObservation, type VmSource } from '../shared/vms';
 import { login, setupTestApp, type Session } from './helpers';
@@ -258,8 +260,11 @@ describe('rules', () => {
     const exempt = vmChips({ os: 'Ubuntu', attributes: { backup: false, patch_exempt: true, arc_exempt: true } }, [{ asset_id: 'x', category: 'patch', data: { health: 'ok' }, missing_since: null, source_name: 'P' }], new Set(active));
     expect(exempt.gaps).toEqual([]);
     expect(exempt.chips.ad.state).toBe('na');
-    const gone = vmChips({ os: 'Windows', attributes: {} }, [{ asset_id: 'x', category: 'ad', data: { health: 'warn', health_note: 'Last logon 200 days ago' }, missing_since: null, source_name: 'AD' }], new Set(active));
+    const gone = vmChips({ os: 'Windows', attributes: {} }, [{ asset_id: 'x', category: 'ad', data: { health: 'warn', stale: true, health_note: 'Last logon 200 days ago' }, missing_since: null, source_name: 'AD' }], new Set(active));
     expect(gone.gaps).toEqual(['gone']);
+    // a problem is not a sign of a deleted VM
+    const critical = vmChips({ os: 'Linux', attributes: {} }, [{ asset_id: 'x', category: 'patch', data: { health: 'warn', health_note: '2 critical' }, missing_since: null, source_name: 'P' }], new Set(active));
+    expect(critical.gaps).toEqual(['arc_missing', 'patch_warn', 'backup_missing']);
   });
 });
 
@@ -270,6 +275,9 @@ describe('sources', () => {
     await admin.post('/api/vm-sources', { ...adSource('bad', 'x'), config: { url: 'http://dc', baseDn: 'x', bindDn: 'y' } }).expect(400);
     await admin.post('/api/vm-sources', { name: 'x', kind: 'azure', config: { auth: 'client_secret' } }).expect(400);
     await admin.post('/api/vm-sources', { name: 'x', kind: 'manageengine', config: { variant: 'cloud', baseUrl: 'https://me.example.eu' } }).expect(400);
+    // credentials are never sent unencrypted
+    await admin.post('/api/vm-sources', { ...adSource('x', 'DC=x'), config: { ...adSource('x', 'DC=x').config, url: 'ldap://dc01.corp.example.com' } }).expect(400);
+    await admin.post('/api/vm-sources', { ...rubrikSource, name: 'x', config: { ...rubrikSource.config, url: 'http://acme.my.rubrik.com' } }).expect(400);
     const s = (await admin.post('/api/vm-sources', adSource('corp.example.com', 'DC=corp,DC=example,DC=com')).expect(201)).body as VmSource;
     expect(s.secrets_set).toEqual(['bindPassword']);
     expect(JSON.stringify(s)).not.toContain('ad-pw');
@@ -350,7 +358,11 @@ describe('merging', () => {
   it('Rubrik: SLA and snapshot age, schema fallback with warning, relics and copies are not created', async () => {
     const r = await run(sources.rubrik);
     expect(r.status).toBe('ok');
-    expect(r.warnings).toEqual([expect.stringContaining('Hyper-V VMs: SLA / snapshot fields not available'), expect.stringContaining('Azure VMs: could not be read')]);
+    expect(r.warnings).toEqual([
+      expect.stringContaining('Hyper-V VMs: SLA / snapshot fields not available'),
+      expect.stringContaining('Azure VMs: could not be read'),
+      expect.stringContaining('Incomplete read'),
+    ]);
     const mes = (await observations('MUCVMMES01')).find((x) => x.category === 'backup' && x.name === 'MUCVMMES01');
     expect(mes.data).toMatchObject({ health: 'warn', platform: 'VMware vSphere' });
     const copy = (await observations('MUCVMMES01')).find((x) => x.name === 'MUCVMMES01 (old)');
@@ -436,8 +448,9 @@ describe('review', () => {
     expect((await pool.query('SELECT state, review_reason FROM vm_observation WHERE id = $1', [ad.id])).rows[0]).toEqual({ state: 'review', review_reason: 'unlinked' });
     // reset: automatic matching again
     expect((await editor.post(`/api/vm-observations/${ad.id}/reset`).expect(200)).body.state).toBe('linked');
-    // raw data for troubleshooting
-    const raw = (await editor.get(`/api/vm-observations/${ad.id}/raw`).expect(200)).body.raw;
+    // raw data for troubleshooting – administrators only
+    await editor.get(`/api/vm-observations/${ad.id}/raw`).expect(403);
+    const raw = (await admin.get(`/api/vm-observations/${ad.id}/raw`).expect(200)).body.raw;
     expect(raw.dn).toContain('CN=MUCVMSQL02');
   });
 
@@ -520,8 +533,91 @@ describe('failures and troubleshooting', () => {
     expect(s.vmPattern).toBe('^[A-Z0-9]{3}VM');
     await editor.put('/api/vm-settings', s).expect(403);
     await admin.put('/api/vm-settings', { ...s, vmPattern: '([' }).expect(400);
+    await admin.put('/api/vm-settings', { ...s, vmPattern: '^(A+)+X' }).expect(400);
     await admin.put('/api/vm-settings', { ...s, staleDays: 30 }).expect(200);
     expect((await viewer.get('/api/vm-settings').expect(200)).body.staleDays).toBe(30);
+  });
+});
+
+describe('review fixes', () => {
+  it('parallel runs of different sources never create the same VM twice', async () => {
+    const a = (await admin.post('/api/vm-sources', { name: 'Push A', kind: 'push', config: { category: 'patch' } }).expect(201)).body.id;
+    const b = (await admin.post('/api/vm-sources', { name: 'Push B', kind: 'push', config: { category: 'backup' } }).expect(201)).body.id;
+    const items = { items: [{ name: 'HAMVMPAR01' }, { name: 'HAMVMPAR02' }], complete: false };
+    await Promise.all([admin.put(`/api/vm-sources/${a}/observations`, items).expect(200), admin.put(`/api/vm-sources/${b}/observations`, items).expect(200)]);
+    const { rows } = await pool.query(`SELECT name, count(*)::int AS n FROM asset WHERE name IN ('HAMVMPAR01', 'HAMVMPAR02') GROUP BY name ORDER BY name`);
+    expect(rows).toEqual([{ name: 'HAMVMPAR01', n: 1 }, { name: 'HAMVMPAR02', n: 1 }]);
+    for (const id of [a, b]) await admin.del(`/api/vm-sources/${id}`).expect(204);
+  });
+
+  it('one broken record does not stop the run', async () => {
+    const id = (await admin.post('/api/vm-sources', { name: 'Push C', kind: 'push', config: { category: 'other' } }).expect(201)).body.id;
+    const r = (await admin.put(`/api/vm-sources/${id}/observations`, { items: [{ name: 'HAMVMOK01', last_activity: 'garbage' }, { name: 'HAMVMOK02', ip: '999.1.1.1', os: 'x'.repeat(200) }] }).expect(200)).body;
+    expect(r).toMatchObject({ status: 'ok', created: 2 });
+    expect((await vmByName('HAMVMOK01')).last_seen_at).toBeNull();
+    expect((await vmByName('HAMVMOK02')).ip_address).toBeNull();
+    await admin.del(`/api/vm-sources/${id}`).expect(204);
+  });
+
+  it('a record the database refuses becomes a warning, the others are stored', async () => {
+    const id = (await admin.post('/api/vm-sources', { name: 'Push E', kind: 'push', config: { category: 'other' } }).expect(201)).body.id;
+    await withTransaction(pool, async (db) => {
+      const ctx = new MergeContext(db, DEFAULT_VM_SETTINGS, 'Push E');
+      await ctx.load();
+      const stats = await mergeFindings(ctx, id, true, [{ key: 'bad', name: 'HAMVMBAD01', category: 'nonsense' as never }, { key: 'good', name: 'HAMVMGOOD01', category: 'other' }], false);
+      expect(stats).toMatchObject({ found: 1, created: 1 });
+      expect(ctx.warnings[0]).toContain('HAMVMBAD01: skipped');
+    });
+    expect(await vmByName('HAMVMBAD01')).toBeUndefined();
+    expect(await vmByName('HAMVMGOOD01')).toBeTruthy();
+    await admin.del(`/api/vm-sources/${id}`).expect(204);
+  });
+
+  it('a source that suddenly reports nothing does not mark everything as missing', async () => {
+    const saved = adEntries['DC=corp,DC=example,DC=com'];
+    adEntries['DC=corp,DC=example,DC=com'] = [];
+    try {
+      const r = await run(sources.ad);
+      expect(r.status).toBe('ok');
+      expect(r.missing).toBe(0);
+      expect(r.warnings.join(' ')).toContain('no computer objects found');
+    } finally {
+      adEntries['DC=corp,DC=example,DC=com'] = saved;
+    }
+  });
+
+  it('plant scope: push needs an unrestricted token, findings of other plants cannot be changed', async () => {
+    const push = (await admin.post('/api/vm-sources', { name: 'Push D', kind: 'push', config: { category: 'other' } }).expect(201)).body.id;
+    const scoped = (await admin.post('/api/settings/api-tokens', { name: 'MUC only', role: 'editor', plant_scope: [plants.MUC] }).expect(201)).body.token as string;
+    await request(app).put(`/api/vm-sources/${push}/observations`).set('authorization', `Bearer ${scoped}`).send({ items: [{ name: 'HAMVMX01' }] }).expect(403);
+    // unauthenticated: rejected before the (large) body is read
+    await request(app).put(`/api/vm-sources/${push}/observations`).send({ items: [] }).expect(401);
+    await admin.del(`/api/vm-sources/${push}`).expect(204);
+
+    // a finding with a MUC name, linked by hand to a HAM device
+    const obs = (await observations('MUCVMMES01')).find((x) => x.name === 'MUCVMMES01 (old)');
+    const ham = await vmByName('HAMVMFS01');
+    await admin.post(`/api/vm-observations/${obs.id}/link`, { asset_id: ham.id }).expect(200);
+    const local = await login(app, 'local');
+    await local.post(`/api/vm-observations/${obs.id}/ignore`).expect(404);
+    await local.post(`/api/vm-observations/${obs.id}/reset`).expect(404);
+    await admin.post(`/api/vm-observations/${obs.id}/link`, { asset_id: (await vmByName('MUCVMMES01')).id }).expect(200);
+    await local.post(`/api/vm-observations/${obs.id}/unlink`).expect(200);
+  });
+
+  it('"Check connection" does not send stored secrets to another address', async () => {
+    const seen: string[] = [];
+    const before = calls.length;
+    const res = (await admin.post('/api/vm-sources/check', { ...rubrikSource, id: sources.rubrik, config: { ...rubrikSource.config, url: 'https://evil.example.com' }, secrets: {} }).expect(200)).body;
+    for (const c of calls.slice(before)) seen.push(c.body ?? '');
+    expect(seen.join(' ')).not.toContain('rsc-secret');
+    expect(res.steps.find((s: { key: string }) => s.key === 'auth').status).toBe('failed');
+  });
+
+  it('the summary for the start page has the counts only', async () => {
+    const s = (await viewer.get('/api/vms?summary=true').expect(200)).body as VmListResponse;
+    expect(s.items).toEqual([]);
+    expect(s.counts.all).toBeGreaterThan(0);
   });
 });
 

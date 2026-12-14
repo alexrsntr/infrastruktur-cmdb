@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { App, Button, Card, Empty, Input, Segmented, Select, Space, Table, Tooltip, Typography } from 'antd';
@@ -41,6 +41,7 @@ export function VirtualMachinesPage() {
   const [params, setParams] = useSearchParams();
   const plants = usePlants();
   const q = params.get('q') ?? '';
+  const [search, setSearch] = useState(q);
   const plant = params.get('plant') ?? '';
   const platform = params.get('platform') ?? '';
   const gap = params.get('gap') ?? '';
@@ -50,6 +51,13 @@ export function VirtualMachinesPage() {
     else next.delete(k);
     setParams(next, { replace: true });
   };
+  // search after a short pause, not on every key
+  useEffect(() => {
+    if (search === q) return;
+    const t = setTimeout(() => set('q', search), 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
 
   // KPIs over the plant / platform / search filter, the gap filter only narrows the table
   const list = useQuery({
@@ -127,8 +135,8 @@ export function VirtualMachinesPage() {
             allowClear
             prefix={<SearchOutlined className="muted" />}
             placeholder="Search name, host name, OS, IP…"
-            defaultValue={q}
-            onChange={(e) => set('q', e.target.value)}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
             style={{ width: 320, maxWidth: '100%' }}
           />
           {(plants.data?.length ?? 0) > 1 && (

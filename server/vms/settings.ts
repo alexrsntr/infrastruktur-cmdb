@@ -14,7 +14,10 @@ export const vmSettingsSchema = z.object({
         new RegExp(v, 'i');
       } catch {
         ctx.addIssue({ code: 'custom', message: 'Not a valid regular expression' });
+        return;
       }
+      // nested quantifiers like (A+)+ can take forever on some names
+      if (/\([^)]*[+*}][^)]*\)\s*[+*{]/.test(v) || /\\[1-9]/.test(v)) ctx.addIssue({ code: 'custom', message: 'Nested repetitions and back-references are not allowed – keep the pattern simple, e.g. ^[A-Z0-9]{3}VM' });
     }),
   prefixLength: z.number().int().min(0).max(10),
   staleDays: z.number().int().min(1).max(3650),

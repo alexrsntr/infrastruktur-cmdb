@@ -60,6 +60,7 @@ export async function collectAdVms(cfg: AdVmConfig, opts: CollectOptions): Promi
       virtual: null,
       last_activity: d.last_logon ?? null,
       health: outdated ? 'warn' : 'ok',
+      stale: outdated,
       health_note: outdated ? (d.last_logon ? `Last logon ${ago(d.last_logon)}` : 'Never logged on') : null,
       facts: [
         ['OU', ouPath(d.dn) ?? '–'],
@@ -70,5 +71,6 @@ export async function collectAdVms(cfg: AdVmConfig, opts: CollectOptions): Promi
       raw: { dn: d.dn, dNSHostName: d.fqdn, operatingSystem: d.os, lastLogonTimestamp: d.last_logon, description: d.description },
     };
   });
+  if (!found.length) return { found, warnings: ['Active Directory: no computer objects found – check the search base and the rights of the account'], partial: true };
   return { found: opts.probe ? found.slice(0, 50) : found, warnings: [] };
 }

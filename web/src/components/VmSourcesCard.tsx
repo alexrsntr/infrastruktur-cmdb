@@ -90,7 +90,7 @@ export function VmSourcesCard({ asset }: { asset: Asset }) {
           const meta = VM_CATEGORY_META[o.category];
           const h = o.missing_since ? { tag: 'error', label: 'Gone', color: STATUS.bad } : HEALTH[o.data.health ?? 'ok'];
           const menu = [
-            ...(can('asset.edit') ? [{ key: 'raw', icon: <CodeOutlined />, label: 'Raw data (troubleshooting)' }] : []),
+            ...(can('settings.manage') ? [{ key: 'raw', icon: <CodeOutlined />, label: 'Raw data (troubleshooting)' }] : []),
             ...(can('asset.edit') ? [{ key: 'unlink', icon: <DisconnectOutlined />, label: 'Does not belong to this device…', danger: true }] : []),
           ];
           return (
@@ -125,8 +125,8 @@ export function VmSourcesCard({ asset }: { asset: Asset }) {
                   </Space>
                 }
               >
-                {(o.data.facts ?? []).map(([k, v]) => (
-                  <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '5px 0', borderBottom: '1px solid var(--cmdb-border)' }}>
+                {(o.data.facts ?? []).map(([k, v], i) => (
+                  <div key={`${i}-${k}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '5px 0', borderBottom: '1px solid var(--cmdb-border)' }}>
                     <span className="muted" style={{ fontSize: 13, flex: 'none' }}>
                       {k}
                     </span>

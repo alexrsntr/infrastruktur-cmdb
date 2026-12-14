@@ -139,8 +139,8 @@ export function createApp(pool: Pool, config: Config, deps: AppDeps = {}) {
   );
   // the VM push API receives whole inventories in one request
   const jsonBody = express.json({ limit: '2mb' });
-  const largeJsonBody = express.json({ limit: '25mb' });
-  app.use((req, res, next) => (req.method === 'PUT' && /^\/api\/vm-sources\/[^/]+\/observations$/.test(req.path) ? largeJsonBody : jsonBody)(req, res, next));
+  // (it parses its body itself, after sign-in and permission checks – see routes/vms.ts)
+  app.use((req, res, next) => (req.method === 'PUT' && /^\/api\/vm-sources\/[^/]+\/observations$/.test(req.path) ? next() : jsonBody(req, res, next)));
   app.use(loadUser(pool));
 
   // ---- auth ----

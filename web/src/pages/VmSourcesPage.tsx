@@ -92,21 +92,23 @@ function Sources() {
   const [running, setRunning] = useState<string | null>(null);
   const sources = useQuery({ queryKey: ['vm-sources'], queryFn: () => http.get<VmSource[]>('/api/vm-sources'), refetchInterval: (q) => (q.state.data?.some((s) => s.last_run?.status === 'running') ? 3000 : false) });
 
-  const run = async (s: VmSource) => {
+  // runs can take minutes: start them in the background, the cards follow the progress
+  const run = async (s: VmSource, quiet = false) => {
     setRunning(s.id);
     try {
-      const r = await http.post<VmRun>(`/api/vm-sources/${s.id}/run?wait=true`);
-      if (r.status === 'ok') message.success(`${s.name}: ${r.found} found · ${r.created} created · ${r.linked} linked · ${r.review} to review${r.warnings.length ? ` · ${r.warnings.length} warning(s)` : ''}`);
-      else message.error({ content: `${s.name}: ${r.error?.split('\n')[0]}`, duration: 8 });
+      await http.post(`/api/vm-sources/${s.id}/run`);
+      if (!quiet) message.info(`${s.name}: sync started – the card shows the result`);
     } catch (e) {
-      message.error(errorText(e));
+      message.error(`${s.name}: ${errorText(e)}`);
     } finally {
       setRunning(null);
-      invalidate();
+      setTimeout(invalidate, 1500);
     }
   };
   const runAll = async () => {
-    for (const s of (sources.data ?? []).filter((x) => x.enabled && x.kind !== 'push')) await run(s);
+    const list = (sources.data ?? []).filter((x) => x.enabled && x.kind !== 'push');
+    for (const s of list) await run(s, true);
+    message.info(`Sync started for ${list.length} source(s)`);
   };
   const remove = async (s: VmSource) => {
     try {
@@ -410,7 +412,7 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
 
         {kind === 'ad' && (
           <>
-            <Form.Item name={['config', 'url']} label="Domain controller" rules={[{ required: true, pattern: /^ldaps?:\/\/[^\s/]+(:\d+)?\/?$/i, message: 'e.g. ldaps://dc01.corp.example.com:636' }]}>
+            <Form.Item name={['config', 'url']} label="Domain controller" rules={[{ required: true, pattern: /^ldaps:\/\/[^\s/]+(:\d+)?\/?$/i, message: 'ldaps://… – e.g. ldaps://dc01.corp.example.com:636' }]}>
               <Input placeholder="ldaps://dc01.corp.example.com:636" />
             </Form.Item>
             <Row gutter={16}>
@@ -490,7 +492,7 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
                 </Form.Item>
               </Col>
             </Row>
-            <Form.Item name={['config', 'baseUrl']} label="Server URL" rules={[{ required: true, pattern: /^https?:\/\/\S+$/i, message: 'e.g. https://endpointcentral.manageengine.eu' }]} extra={variant === 'cloud' ? 'Your data centre, e.g. https://endpointcentral.manageengine.eu (or .com)' : 'e.g. https://patch.corp.example.com:8383'}>
+            <Form.Item name={['config', 'baseUrl']} label="Server URL" rules={[{ required: true, pattern: /^https:\/\/\S+$/i, message: 'https://… – e.g. https://endpointcentral.manageengine.eu' }]} extra={variant === 'cloud' ? 'Your data centre, e.g. https://endpointcentral.manageengine.eu (or .com)' : 'e.g. https://patch.corp.example.com:8383'}>
               <Input />
             </Form.Item>
             {variant === 'cloud' ? (
@@ -601,7 +603,7 @@ function PushHelp({ id }: { id?: string }) {
       description={
         <div style={{ fontSize: 13 }}>
           <div>
-            Create an API token with role Editor (Settings → API tokens), then send the complete list with <code>PUT</code>:
+            Create an API token with role Editor and without plant restriction (Settings → API tokens), then send the complete list with <code>PUT</code>:
           </div>
           <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, marginTop: 6, marginBottom: 0 }}>{`curl -X PUT -H "Authorization: Bearer cmdb_…" -H "Content-Type: application/json" \\
   ${url} \\

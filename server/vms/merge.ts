@@ -1,3 +1,4 @@
+import type { Request } from 'express';
 import type { AssetInput } from '../lib/schemas';
 import { assetSchema } from '../lib/schemas';
 import { parse } from '../lib/http';
@@ -66,6 +67,12 @@ interface Outcome {
 }
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+/** A parseable date that is not in the future (sources sometimes send garbage) */
+const validSeen = (v: string | null | undefined): string | null => {
+  if (!v) return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) || t > Date.now() + 60_000 || t < Date.UTC(2000, 0, 1) ? null : new Date(t).toISOString();
+};
 const validIp = (ip: string | null | undefined) => (ip && (IPV4.test(ip) || (ip.includes(':') && /^[0-9a-f:]+$/i.test(ip))) ? ip : null);
 
 /** Everything a merge needs, loaded once per run */
@@ -76,6 +83,7 @@ export class MergeContext {
   private typeSettings: AssetTypeSettings | null = null;
   stats = emptyStats();
   createdKeys = new Set<string>();
+  warnings: string[] = [];
 
   constructor(
     public db: DbClient,
@@ -95,11 +103,30 @@ export class MergeContext {
     this.typeSettings = await loadAssetTypeSettings(this.db);
   }
 
+  private undo: (() => void)[] | null = null;
+
+  /** Remembers what the next record changes in memory, to forget it again when its savepoint is rolled back */
+  begin() {
+    this.undo = [];
+  }
+
+  rollback() {
+    for (const u of (this.undo ?? []).reverse()) u();
+    this.undo = null;
+  }
+
+  commit() {
+    this.undo = null;
+  }
+
   addAsset(a: AssetRef) {
     const keys = new Set([normalizeVmName(a.name).key, normalizeVmName(a.fqdn).key].filter(Boolean));
     for (const k of keys) {
       const list = this.byName.get(k) ?? [];
-      if (!list.some((x) => x.id === a.id)) list.push(a);
+      if (!list.some((x) => x.id === a.id)) {
+        list.push(a);
+        this.undo?.push(() => this.byName.set(k, (this.byName.get(k) ?? []).filter((x) => x.id !== a.id)));
+      }
       this.byName.set(k, list);
     }
   }
@@ -108,8 +135,14 @@ export class MergeContext {
     if (!cid) return;
     const k = cid.toLowerCase();
     const set = this.byCloudId.get(k) ?? new Set<string>();
+    if (!set.has(assetId)) this.undo?.push(() => this.byCloudId.get(k)?.delete(assetId));
     set.add(assetId);
     this.byCloudId.set(k, set);
+  }
+
+  addCreated(nameKey: string) {
+    if (!this.createdKeys.has(nameKey)) this.undo?.push(() => this.createdKeys.delete(nameKey));
+    this.createdKeys.add(nameKey);
   }
 
   plantFor(nameKey: string): string | null {
@@ -174,23 +207,24 @@ async function evaluate(ctx: MergeContext, obs: ObsRow, allowCreate: boolean): P
 }
 
 /** Creates the VM asset for an observation (system user, audited with the source) */
-export async function createVm(ctx: MergeContext, obs: Pick<ObsRow, 'name_key' | 'data'>, plantId: string | null, userId: string | null = null): Promise<string> {
+export async function createVm(ctx: MergeContext, obs: Pick<ObsRow, 'name_key' | 'data'>, plantId: string | null, req: Request | null = null): Promise<string> {
   const d = obs.data;
   const input: AssetInput = parse(assetSchema, {
     type: 'vm',
     name: obs.name_key,
     status: 'active',
     plant_id: plantId,
-    fqdn: d.fqdn ?? null,
-    os: d.os ?? null,
+    fqdn: d.fqdn ? String(d.fqdn).slice(0, 255) : null,
+    os: d.os ? String(d.os).slice(0, 200) : null,
     ip_address: validIp(d.ip),
     attributes: { platform: d.platform ?? undefined, vcpu: d.vcpu ?? undefined, ram_gb: d.ram_gb ?? undefined },
   });
   input.attributes = cleanAttributes('vm', input.attributes, ctx.assetTypeSettings);
   const loc = await resolveAssetLocation(ctx.db, input);
-  const created = await insertAsset(ctx.db, input, loc, userId);
-  if (d.last_activity) await ctx.db.query('UPDATE asset SET last_seen_at = $2 WHERE id = $1', [created.id, d.last_activity]);
-  await audit(ctx.db, null, {
+  const created = await insertAsset(ctx.db, input, loc, req?.user?.id ?? null);
+  const seen = validSeen(d.last_activity);
+  if (seen) await ctx.db.query('UPDATE asset SET last_seen_at = $2 WHERE id = $1', [created.id, seen]);
+  await audit(ctx.db, req, {
     action: 'create',
     entityType: 'asset',
     entityId: created.id,
@@ -199,7 +233,7 @@ export async function createVm(ctx: MergeContext, obs: Pick<ObsRow, 'name_key' |
     changes: { ...snapshot(created), _source: `VM inventory: ${ctx.sourceName}` },
   });
   ctx.addAsset({ id: created.id, name: created.name, type: 'vm', fqdn: created.fqdn, plant_id: created.plant_id });
-  ctx.createdKeys.add(obs.name_key);
+  ctx.addCreated(obs.name_key);
   return created.id;
 }
 
@@ -229,7 +263,7 @@ export async function fillEmpty(db: DbClient, assetId: string, d: VmObservationD
   }
   const cols = Object.keys(changes).filter((k) => !k.startsWith('attributes.'));
   const values = cols.map((k) => changes[k].to);
-  const seen = d.last_activity && !Number.isNaN(Date.parse(d.last_activity)) && Date.parse(d.last_activity) <= Date.now() + 60_000 ? d.last_activity : null;
+  const seen = validSeen(d.last_activity);
   if (!cols.length && !Object.keys(changes).length && !seen) return false;
   await db.query(
     `UPDATE asset SET ${cols.map((k, i) => `${k} = $${i + 4}, `).join('')}attributes = $2::jsonb,
@@ -254,6 +288,38 @@ async function applyOutcome(ctx: MergeContext, obs: ObsRow, o: Outcome) {
   }
 }
 
+async function mergeOne(ctx: MergeContext, sourceId: string, autoCreate: boolean, f: VmFinding, nameKey: string, key: string) {
+  const { db, stats } = ctx;
+  const { key: _k, name, category, raw, ...data } = f;
+  const { rows } = await db.query<ObsRow>(
+    `INSERT INTO vm_observation (source_id, key, name, name_key, category, plant_id, data, raw)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (source_id, key) DO UPDATE SET name = EXCLUDED.name, name_key = EXCLUDED.name_key, category = EXCLUDED.category,
+       plant_id = EXCLUDED.plant_id, data = EXCLUDED.data, raw = EXCLUDED.raw, last_seen = now(), missing_since = NULL
+     RETURNING id, source_id, name, name_key, category, plant_id, data, state, asset_id, review_reason`,
+    [sourceId, key, String(name).slice(0, 300), nameKey, category, ctx.plantFor(nameKey), JSON.stringify(data), raw === undefined ? null : JSON.stringify(raw)],
+  );
+  const obs = rows[0];
+  if (obs.state === 'ignored') return;
+  // manual decisions stay: a link (also after the device moved) and "unlinked by hand"
+  if (obs.state === 'linked' && obs.asset_id) {
+    await fillEmpty(db, obs.asset_id, obs.data, ctx.sourceName);
+    ctx.addCloudId(obs.data.cloud_id, obs.asset_id);
+    stats.linked++;
+    return;
+  }
+  if (obs.state === 'review' && obs.review_reason === 'unlinked') {
+    stats.review++;
+    return;
+  }
+  const outcome = await evaluate(ctx, obs, autoCreate);
+  await applyOutcome(ctx, obs, outcome);
+  if (outcome.created) stats.created++;
+  else if (outcome.state === 'linked') stats.linked++;
+  else if (outcome.state === 'review') stats.review++;
+  else stats.skipped++;
+}
+
 /**
  * Stores the findings of one source run and merges them. Runs inside the caller's transaction.
  * complete = true: the findings are everything the source knows – what it no longer reports gets "missing since".
@@ -269,34 +335,20 @@ export async function mergeFindings(ctx: MergeContext, sourceId: string, autoCre
     if (!nameKey || !key || seenKeys.has(key)) continue;
     seenKeys.add(key);
     stats.found++;
-    const { key: _k, name, category, raw, ...data } = f;
-    const { rows } = await db.query<ObsRow>(
-      `INSERT INTO vm_observation (source_id, key, name, name_key, category, plant_id, data, raw)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (source_id, key) DO UPDATE SET name = EXCLUDED.name, name_key = EXCLUDED.name_key, category = EXCLUDED.category,
-         plant_id = EXCLUDED.plant_id, data = EXCLUDED.data, raw = EXCLUDED.raw, last_seen = now(), missing_since = NULL
-       RETURNING id, source_id, name, name_key, category, plant_id, data, state, asset_id, review_reason`,
-      [sourceId, key, name.slice(0, 300), nameKey, category, ctx.plantFor(nameKey), JSON.stringify(data), raw === undefined ? null : JSON.stringify(raw)],
-    );
-    const obs = rows[0];
-    if (obs.state === 'ignored') continue;
-    // manual decisions stay: a link (also after the device moved) and "unlinked by hand"
-    if (obs.state === 'linked' && obs.asset_id) {
-      stats.linked++;
-      await fillEmpty(db, obs.asset_id, obs.data, ctx.sourceName);
-      ctx.addCloudId(obs.data.cloud_id, obs.asset_id);
-      continue;
+    // one broken record must not stop the whole run
+    await db.query('SAVEPOINT vm_item');
+    ctx.begin();
+    try {
+      await mergeOne(ctx, sourceId, autoCreate, f, nameKey, key);
+      await db.query('RELEASE SAVEPOINT vm_item');
+      ctx.commit();
+    } catch (err) {
+      await db.query('ROLLBACK TO SAVEPOINT vm_item');
+      ctx.rollback();
+      stats.found--;
+      if (ctx.warnings.length < 20) ctx.warnings.push(`${String(f.name).slice(0, 80)}: skipped – ${(err as Error).message.slice(0, 200)}`);
+      else if (ctx.warnings.length === 20) ctx.warnings.push('… more records were skipped');
     }
-    if (obs.state === 'review' && obs.review_reason === 'unlinked') {
-      stats.review++;
-      continue;
-    }
-    const outcome = await evaluate(ctx, obs, autoCreate);
-    await applyOutcome(ctx, obs, outcome);
-    if (outcome.created) stats.created++;
-    else if (outcome.state === 'linked') stats.linked++;
-    else if (outcome.state === 'review') stats.review++;
-    else stats.skipped++;
   }
 
   // a VM created now resolves open findings of other sources with the same name
@@ -312,12 +364,9 @@ export async function mergeFindings(ctx: MergeContext, sourceId: string, autoCre
     }
   }
 
-  if (complete) {
-    const { rowCount } = await db.query(`UPDATE vm_observation SET missing_since = now() WHERE source_id = $1 AND last_seen < $2 AND missing_since IS NULL`, [sourceId, runStart]);
-    const { rows: m } = await db.query<{ n: string }>(`SELECT count(*) AS n FROM vm_observation WHERE source_id = $1 AND missing_since IS NOT NULL`, [sourceId]);
-    stats.missing = Number(m[0].n);
-    void rowCount;
-  }
+  if (complete) await db.query(`UPDATE vm_observation SET missing_since = now() WHERE source_id = $1 AND last_seen < $2 AND missing_since IS NULL`, [sourceId, runStart]);
+  const { rows: m } = await db.query<{ n: string }>(`SELECT count(*) AS n FROM vm_observation WHERE source_id = $1 AND missing_since IS NOT NULL`, [sourceId]);
+  stats.missing = Number(m[0].n);
   return stats;
 }
 

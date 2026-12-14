@@ -1,4 +1,4 @@
-import { Router, type Request } from 'express';
+import express, { Router, type Request } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { CurrentUser } from '../../shared/model';
@@ -43,11 +43,11 @@ const httpsUrl = z
   .string()
   .trim()
   .max(500)
-  .regex(/^https?:\/\/[^\s/]+(:\d+)?(\/[^\s]*)?$/i, 'Expected a URL like https://server.example.com');
+  .regex(/^https:\/\/[^\s/]+(:\d+)?(\/[^\s]*)?$/i, 'Expected an https:// address, e.g. https://server.example.com (credentials are never sent unencrypted)');
 
 const configSchemas: Record<VmSourceKind, z.ZodType<Record<string, unknown>>> = {
   ad: z.object({
-    url: z.string().trim().regex(/^ldaps?:\/\/[^\s/]+(:\d+)?\/?$/i, 'Expected ldaps://dc01.example.local:636 (or ldap://…)'),
+    url: z.string().trim().regex(/^ldaps:\/\/[^\s/]+(:\d+)?\/?$/i, 'Expected ldaps://dc01.example.local:636 (the password is never sent unencrypted)'),
     baseDn: reqText(500),
     bindDn: reqText(500),
     serversOnly: z.boolean().default(true),
@@ -125,6 +125,21 @@ function applySecretChanges(current: VmSourceSecrets, input: z.infer<typeof sour
   return out;
 }
 
+/** Stored secrets – or none when they can no longer be decrypted (then they can be entered again) */
+function readableSecrets(config: Config, enc: string | null): VmSourceSecrets {
+  try {
+    return vmSecretsOf(config, enc);
+  } catch {
+    return {};
+  }
+}
+
+/** Same destination (URL / tenant / client) as the stored source – otherwise its secrets are not used */
+function sameTarget(stored: Record<string, unknown>, next: Record<string, unknown>): boolean {
+  const keys = ['url', 'baseUrl', 'accountsUrl', 'tenantId', 'clientId', 'bindDn'];
+  return keys.every((k) => String(stored[k] ?? '').trim().toLowerCase() === String(next[k] ?? '').trim().toLowerCase());
+}
+
 // ---------------------------------------------------------------------------- list helpers
 
 const isWindows = (os: string | null | undefined) => !!os && /windows/i.test(os);
@@ -170,8 +185,8 @@ export function vmChips(
     if (chip.state === 'missing' && (expected[slot] || mine.length)) gaps.push(`${cat}_missing` as VmGap);
     if (chip.state === 'warn' && `${cat}_warn` in VM_GAPS) gaps.push(`${cat}_warn` as VmGap);
   }
-  // everything that is still reported is outdated or problematic → probably deleted
-  const isGone = obs.length > 0 && !present.some((o) => (o.data.health ?? 'ok') === 'ok');
+  // every source has not seen it for a long time (old AD logon, silent agent, gone from the source) → probably deleted
+  const isGone = obs.length > 0 && obs.every((o) => o.missing_since || o.data.stale);
   const powers = present.map((o) => o.data.power).filter(Boolean);
   const power = powers.includes('on') ? 'on' : powers.includes('off') ? 'off' : null;
   return { chips, gaps: isGone ? ['gone'] : gaps, platform, power };
@@ -185,11 +200,11 @@ async function activeCategories(db: DbClient): Promise<Set<VmCategory>> {
   return new Set(rows.map((r) => r.category));
 }
 
-/** Review items a scoped user may see: by plant of the name, of the linked or of the suggested device */
+/** Findings a scoped user may see: linked ones by the plant of the device, the others by the plant of the name */
 function scopeObservations(sql: SqlBuilder, user: CurrentUser) {
   if (isUnscoped(user)) return;
   const p = sql.p(user.plantScope);
-  sql.and(`(o.plant_id = ANY(${p}::uuid[]) OR a.plant_id = ANY(${p}::uuid[]) OR ra.plant_id = ANY(${p}::uuid[]))`);
+  sql.and(`(CASE WHEN o.asset_id IS NOT NULL THEN a.plant_id = ANY(${p}::uuid[]) ELSE o.plant_id = ANY(${p}::uuid[]) END)`);
 }
 
 const OBS_SELECT = `o.id, o.source_id, s.name AS source_name, s.kind AS source_kind, o.key, o.name, o.name_key, o.category, o.plant_id, pl.code AS plant_code,
@@ -207,6 +222,11 @@ async function loadObservation(db: DbClient, user: CurrentUser, id: string, lock
   return rows[0] as { id: string; name: string; name_key: string; source_name: string; state: string; asset_id: string | null; plant_id: string | null; data: VmObservationData; asset_plant_id: string | null };
 }
 
+/** Changing a finding: a linked one belongs to the plant of its device, an open one to the plant of its name */
+function assertObservationAccess(user: CurrentUser, o: { asset_id: string | null; asset_plant_id: string | null; plant_id: string | null }) {
+  if (!hasPlantAccess(user, o.asset_id ? o.asset_plant_id : o.plant_id)) throw forbidden('This finding is outside of your plant scope');
+}
+
 const pushItemSchema = z.object({
   key: z.string().trim().min(1).max(300).optional(),
   name: z.string().trim().min(1).max(300),
@@ -219,6 +239,7 @@ const pushItemSchema = z.object({
   ram_gb: z.number().min(0).max(65536).nullish(),
   power: z.enum(['on', 'off']).nullish(),
   health: z.enum(['ok', 'warn', 'bad']).optional(),
+  stale: z.boolean().optional(),
   health_note: z.string().max(300).nullish(),
   last_activity: z.string().max(40).nullish(),
   url: z.string().trim().max(500).regex(/^https?:\/\//i).nullish(),
@@ -284,7 +305,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
       if (!(gap in VM_GAPS)) throw badRequest('Unknown gap');
       items = items.filter((i) => i.gaps.includes(gap as VmGap));
     }
-    const body: VmListResponse = { items, total: items.length, counts, active_categories: [...active] };
+    const body: VmListResponse = { items: queryString(req.query.summary) === 'true' ? [] : items, total: items.length, counts, active_categories: [...active] };
     res.json(body);
   });
 
@@ -317,7 +338,8 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
   });
 
   /** Raw record of the source (troubleshooting) */
-  r.get('/vm-observations/:id/raw', reviewer, async (req, res) => {
+  /** Original record – administrators only (AD descriptions, tags … can contain internal information) */
+  r.get('/vm-observations/:id/raw', admin, async (req, res) => {
     const id = requireUuid(req.params.id);
     await loadObservation(pool, req.user!, id);
     const { rows } = await pool.query('SELECT raw FROM vm_observation WHERE id = $1', [id]);
@@ -329,6 +351,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const { asset_id } = parse(z.object({ asset_id: z.string().uuid() }), req.body);
     await withTransaction(pool, async (db) => {
       const o = await loadObservation(db, req.user!, id, true);
+      assertObservationAccess(req.user!, o);
       const { rows: a } = await db.query('SELECT id, name, plant_id FROM asset WHERE id = $1', [asset_id]);
       if (!a[0]) throw notFound('Device');
       if (!hasPlantAccess(req.user!, a[0].plant_id)) throw forbidden('The device is outside of your plant scope');
@@ -344,13 +367,14 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const opts = parse(z.object({ plant_id: optUuid }), req.body ?? {});
     const assetId = await withTransaction(pool, async (db) => {
       const o = await loadObservation(db, req.user!, id, true);
+      assertObservationAccess(req.user!, o);
       if (o.state === 'linked' && o.asset_id) throw conflict('Already linked with a device');
       const plantId = opts.plant_id ?? o.plant_id;
       if (!hasPlantAccess(req.user!, plantId)) throw forbidden('Choose a plant within your scope');
       const settings = await loadVmSettings(db);
       const ctx = new MergeContext(db, settings, o.source_name);
       await ctx.load();
-      const created = await createVm(ctx, { name_key: o.name_key, data: o.data }, plantId ?? null, req.user!.id);
+      const created = await createVm(ctx, { name_key: o.name_key, data: o.data }, plantId ?? null, req);
       await db.query(`UPDATE vm_observation SET state = 'linked', asset_id = $2, matched_by = 'manual', review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id, created]);
       return created;
     });
@@ -362,6 +386,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
       const id = requireUuid(req.params.id);
       await withTransaction(pool, async (db) => {
         const o = await loadObservation(db, req.user!, id, true);
+        assertObservationAccess(req.user!, o);
         await db.query(`UPDATE vm_observation SET state = $2, asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id, state]);
         await audit(db, req, { action: `vm.${action}`, entityType: 'vm_inventory', entityLabel: o.source_name, changes: { finding: o.name } });
       });
@@ -374,6 +399,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const id = requireUuid(req.params.id);
     await withTransaction(pool, async (db) => {
       const o = await loadObservation(db, req.user!, id, true);
+      assertObservationAccess(req.user!, o);
       if (!o.asset_id) throw badRequest('This finding is not linked');
       if (!hasPlantAccess(req.user!, o.asset_plant_id)) throw forbidden('The device is outside of your plant scope');
       await db.query(`UPDATE vm_observation SET state = 'review', review_reason = 'unlinked', review_asset_id = asset_id, asset_id = NULL, matched_by = NULL WHERE id = $1`, [id]);
@@ -387,6 +413,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const id = requireUuid(req.params.id);
     const state = await withTransaction(pool, async (db) => {
       const o = await loadObservation(db, req.user!, id, true);
+      assertObservationAccess(req.user!, o);
       await db.query(`UPDATE vm_observation SET state = 'review', asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id]);
       const s = await reevaluateObservation(db, await loadVmSettings(db), id);
       await audit(db, req, { action: 'vm.reset', entityType: 'vm_inventory', entityLabel: o.source_name, changes: { finding: o.name, result: s } });
@@ -412,7 +439,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
         if (!rows[0]) throw notFound('VM source');
         if (rows[0].kind !== input.kind) throw badRequest('The kind of a source cannot be changed');
         before = rows[0];
-        secrets = vmSecretsOf(config, rows[0].secrets_enc as string | null);
+        secrets = readableSecrets(config, rows[0].secrets_enc as string | null);
       }
       secrets = applySecretChanges(secrets, input.secrets);
       const enc = Object.keys(secrets).length ? encryptSecret(config, JSON.stringify(secrets)) : null;
@@ -475,10 +502,11 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const cfg = parse(configSchemas[body.kind], body.config);
     let secrets: VmSourceSecrets = {};
     if (body.id) {
-      const { rows } = await pool.query('SELECT kind, secrets_enc FROM vm_source WHERE id = $1', [body.id]);
+      const { rows } = await pool.query('SELECT kind, config, secrets_enc FROM vm_source WHERE id = $1', [body.id]);
       if (!rows[0]) throw notFound('VM source');
       if (rows[0].kind !== body.kind) throw badRequest('Different kind');
-      secrets = vmSecretsOf(config, rows[0].secrets_enc);
+      // stored credentials only go to the address they were stored for
+      if (sameTarget(rows[0].config ?? {}, cfg)) secrets = readableSecrets(config, rows[0].secrets_enc);
     }
     secrets = applySecretChanges(secrets, body.secrets);
     const settings = await loadVmSettings(pool);
@@ -501,7 +529,8 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
   });
 
   /** Push API: a script reports the VMs it knows (API token with "write" permission) */
-  r.put('/vm-sources/:id/observations', writer, async (req, res) => {
+  r.put('/vm-sources/:id/observations', writer, express.json({ limit: '25mb' }), async (req, res) => {
+    if (!isUnscoped(req.user!)) throw forbidden('Push sources need a user or API token without plant restriction');
     const id = requireUuid(req.params.id);
     const body = parse(z.object({ items: z.array(pushItemSchema).max(50_000), complete: z.boolean().default(true) }), req.body);
     const { rows } = await pool.query('SELECT kind, config, enabled FROM vm_source WHERE id = $1', [id]);

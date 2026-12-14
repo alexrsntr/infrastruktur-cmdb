@@ -49,11 +49,12 @@ export async function manageEngineAuthHeader(cfg: ManageEngineVmConfig, opts: Co
   return `Zoho-oauthtoken ${json.access_token}`;
 }
 
-/** Reads all pages of a list endpoint; returns the records */
-async function readList(cfg: ManageEngineVmConfig, auth: string, path: string, listKeys: string[], opts: CollectOptions): Promise<Record<string, unknown>[]> {
+/** Reads all pages of a list endpoint. truncated: the paging did not end cleanly. */
+async function readList(cfg: ManageEngineVmConfig, auth: string, path: string, listKeys: string[], opts: CollectOptions): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
   const http = opts.deps.http ?? defaultHttp;
   const base = trimUrl(cfg.baseUrl);
   const out: Record<string, unknown>[] = [];
+  let previousFirst: string | null = null;
   for (let page = 1; page <= 200; page++) {
     const url = `${base}${path}${path.includes('?') ? '&' : '?'}page=${page}&pagelimit=${PAGE}`;
     let res: HttpResponse;
@@ -70,11 +71,17 @@ async function readList(cfg: ManageEngineVmConfig, auth: string, path: string, l
     if (json.status === 'error' || json.error_code) throw new VmSourceError(`ManageEngine: ${str(json.error_description) ?? str(json.error_code) ?? 'error'}`, 'query', null, res.status);
     const body = (json.message_response ?? json) as Record<string, unknown>;
     const list = (listKeys.map((k) => body[k]).find(Array.isArray) as Record<string, unknown>[] | undefined) ?? [];
+    if (!list.length) return { rows: out, truncated: false };
+    // a server that ignores "page" returns the same page again
+    const first = JSON.stringify(list[0]);
+    if (first === previousFirst) return { rows: out, truncated: true };
+    previousFirst = first;
     out.push(...list);
     const total = num(body.total) ?? num(body.total_count);
-    if (opts.probe || list.length < PAGE || (total !== null && out.length >= total)) break;
+    if (opts.probe) return { rows: out, truncated: false };
+    if (total !== null ? out.length >= total : list.length < PAGE) return { rows: out, truncated: false };
   }
-  return out;
+  return { rows: out, truncated: true };
 }
 
 const PATCH_COUNT_KEYS = ['missing_patches', 'missing_patch_count', 'total_missing_patches', 'missingpatches'];
@@ -96,13 +103,18 @@ function patchInfo(r: Record<string, unknown>): { missing: number | null; critic
 export async function collectManageEngineVms(cfg: ManageEngineVmConfig, opts: CollectOptions): Promise<CollectResult> {
   const auth = await manageEngineAuthHeader(cfg, opts);
   const warnings: string[] = [];
-  const computers = await readList(cfg, auth, '/api/1.4/som/computers', ['computers', 'computer_list', 'data'], opts);
-  if (!computers.length) warnings.push('ManageEngine: the computer list is empty – does the user / token see all remote offices?');
+  const { rows: computers, truncated } = await readList(cfg, auth, '/api/1.4/som/computers', ['computers', 'computer_list', 'data'], opts);
+  let partial = truncated;
+  if (truncated) warnings.push('ManageEngine: the paging of the computer list did not end cleanly – the list may be incomplete');
+  if (!computers.length) {
+    partial = true;
+    warnings.push('ManageEngine: the computer list is empty – does the user / token see all remote offices?');
+  }
 
   const patches = new Map<string, Record<string, unknown>>();
   if (cfg.patchStatus) {
     try {
-      const systems = await readList(cfg, auth, '/api/1.4/patch/allsystems', ['allsystems', 'systems', 'computers', 'data'], opts);
+      const { rows: systems } = await readList(cfg, auth, '/api/1.4/patch/allsystems', ['allsystems', 'systems', 'computers', 'data'], opts);
       for (const s of systems) {
         const id = str(pick(s, 'resource_id', 'resourceid', 'computer_id'));
         const nm = str(pick(s, 'resource_name', 'computer_name', 'name'));
@@ -151,6 +163,7 @@ export async function collectManageEngineVms(cfg: ManageEngineVmConfig, opts: Co
       virtual: hw ? hw.virtual : null,
       last_activity: lastContact,
       health: silent ? 'warn' : pi?.critical ? 'warn' : 'ok',
+      stale: silent,
       health_note: silent ? `Agent last contact ${ago(lastContact)}` : pi?.critical ? `${pi.critical} critical patch(es) missing` : null,
       url: trimUrl(cfg.baseUrl),
       facts: [
@@ -165,5 +178,5 @@ export async function collectManageEngineVms(cfg: ManageEngineVmConfig, opts: Co
     });
   }
   for (const [f, n] of Object.entries(missing)) warnings.push(`ManageEngine: field "${f}" missing on ${n} of ${computers.length} computers`);
-  return { found, warnings };
+  return { found, warnings, partial };
 }

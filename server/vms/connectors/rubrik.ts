@@ -117,6 +117,7 @@ export function mapRubrik(type: RubrikObjectType, n: Record<string, unknown>, ma
     platform: meta.platform,
     virtual: true,
     relic,
+    stale: relic,
     health,
     health_note: note,
     url: trimUrl(baseUrl),
@@ -136,6 +137,7 @@ export async function collectRubrikVms(cfg: RubrikVmConfig, opts: CollectOptions
   const warnings: string[] = [];
   const types = cfg.objectTypes?.length ? cfg.objectTypes : (['vsphere', 'hyperv', 'azure', 'gcp'] as RubrikObjectType[]);
   let ok = 0;
+  let partial = false;
   for (const type of types) {
     let nodes: Record<string, unknown>[] | null = null;
     try {
@@ -147,7 +149,8 @@ export async function collectRubrikVms(cfg: RubrikVmConfig, opts: CollectOptions
         warnings.push(`Rubrik ${RUBRIK_OBJECT_TYPE_META[type].label}: SLA / snapshot fields not available (${(err as Error).message.slice(0, 200)}) – only names were read`);
       } catch (err2) {
         if (err2 instanceof VmSourceError) throw err2;
-        warnings.push(`Rubrik ${RUBRIK_OBJECT_TYPE_META[type].label}: could not be read (${(err2 as Error).message.slice(0, 200)})`);
+        warnings.push(`Rubrik ${RUBRIK_OBJECT_TYPE_META[type].label}: could not be read (${(err2 as Error).message.slice(0, 200)}) – untick this object type if you do not use it`);
+        partial = true;
       }
     }
     if (nodes) {
@@ -156,5 +159,5 @@ export async function collectRubrikVms(cfg: RubrikVmConfig, opts: CollectOptions
     }
   }
   if (!ok && types.length) throw new VmSourceError(`Rubrik: none of the object types could be read – ${warnings.join(' | ')}`.slice(0, 900), 'query', 'The service account role probably cannot read these objects, or the GraphQL schema differs – see the warnings', null);
-  return { found, warnings };
+  return { found, warnings, partial };
 }

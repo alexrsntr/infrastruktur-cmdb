@@ -170,6 +170,8 @@ export interface VmObservationData {
   last_activity?: string | null;
   /** backup of a deleted VM */
   relic?: boolean;
+  /** not seen for a long time (old AD logon, silent agent, long disconnected) – only such findings make a VM "gone?" */
+  stale?: boolean;
 }
 
 /** One finding of a connector */
@@ -330,7 +332,8 @@ export function normalizeVmName(raw: string | null | undefined): { key: string; 
   const host = /^\d{1,3}(\.\d{1,3}){3}$/.test(first) ? first : first.split('.')[0];
   // host names have no underscore: "MUCVMERP01_restore" is a copy or a display name
   const [base, ...rest] = host.split('_');
-  return { key: base.toUpperCase().replace(/[^A-Z0-9-]/g, ''), altered: altered || rest.length > 0 };
+  // host names have at most 63 characters – also keeps the admin-defined name pattern cheap
+  return { key: base.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 64), altered: altered || rest.length > 0 };
 }
 
 /** Domain part of a FQDN in lower case (null without domain) */

@@ -23,6 +23,8 @@ export interface CollectOptions {
 export interface CollectResult {
   found: VmFinding[];
   warnings: string[];
+  /** part of the data could not be read – do not mark unreported VMs as missing */
+  partial?: boolean;
 }
 
 export const daysAgo = (iso: string | null | undefined, now = Date.now()): number | null => {

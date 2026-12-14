@@ -1,6 +1,6 @@
 import { ClientSecretCredential, ManagedIdentityCredential, type TokenCredential } from '@azure/identity';
 import { platformFromHardware, type AzureVmConfig, type VmFinding, type VmSourceSecrets } from '../../../shared/vms';
-import { defaultHttp, excerpt, parseJson, VmSourceError } from '../http';
+import { defaultHttp, excerpt, VmSourceError } from '../http';
 import { ago, fmtDay, num, pick, str, toIso, type CollectOptions, type CollectResult } from './types';
 
 export const ARM = 'https://management.azure.com';
@@ -56,7 +56,7 @@ interface GraphResponse {
   error?: { code?: string; message?: string };
 }
 
-async function resourceGraph(cfg: AzureVmConfig, token: string, query: string, opts: CollectOptions): Promise<Record<string, unknown>[]> {
+async function resourceGraph(cfg: AzureVmConfig, token: string, query: string, opts: CollectOptions): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
   const http = opts.deps.http ?? defaultHttp;
   const out: Record<string, unknown>[] = [];
   let skipToken: string | undefined;
@@ -72,16 +72,23 @@ async function resourceGraph(cfg: AzureVmConfig, token: string, query: string, o
     } catch (err) {
       throw new VmSourceError(`Azure Resource Graph: ${(err as Error).message}`, 'query', 'management.azure.com must be reachable (outbound HTTPS 443)');
     }
-    const json = parseJson<GraphResponse>(res, 'Azure Resource Graph');
+    let json: GraphResponse = {};
+    try {
+      json = JSON.parse(res.text) as GraphResponse;
+    } catch {
+      if (res.status < 400) throw new VmSourceError(`Azure Resource Graph: the answer is not JSON (HTTP ${res.status})`, 'query', null, res.status);
+    }
     if (res.status === 401) throw new VmSourceError(`Azure Resource Graph: HTTP 401 ${json.error?.message ?? ''}`.trim(), 'auth', 'The token was rejected – check tenant and identity', 401);
+    if (res.status === 429) throw new VmSourceError('Azure Resource Graph: too many requests (HTTP 429)', 'query', 'Azure throttles the queries – the next scheduled run will try again', 429);
     if (res.status === 403 || json.error?.code === 'AuthorizationFailed')
       throw new VmSourceError(`Azure Resource Graph: no permission (${json.error?.code ?? res.status})`, 'query', 'Assign the role "Reader" to the identity on the subscriptions or on the management group that contains them', res.status);
     if (res.status >= 400) throw new VmSourceError(`Azure Resource Graph: HTTP ${res.status} ${json.error?.message ?? excerpt(res.text)}`, 'query', null, res.status);
-    out.push(...(json.data ?? []));
+    if (!Array.isArray(json.data)) throw new VmSourceError('Azure Resource Graph: unexpected answer (no data list)', 'query', null, res.status);
+    out.push(...json.data);
     skipToken = json.$skipToken;
-    if (!skipToken || opts.probe) break;
+    if (!skipToken || opts.probe) return { rows: out, truncated: false };
   }
-  return out;
+  return { rows: out, truncated: true };
 }
 
 const props = (r: Record<string, unknown>) => (r.properties ?? {}) as Record<string, unknown>;
@@ -99,10 +106,11 @@ export function mapArc(r: Record<string, unknown>, opts: CollectOptions, missing
   const since = toIso(p.lastStatusChange);
   const computerName = str(pick(p, 'osProfile.computerName', 'machineFqdn', 'dnsFqdn')) ?? str(r.name) ?? '';
   const fqdn = str(pick(p, 'machineFqdn', 'dnsFqdn', 'adFqdn'));
-  const nics = (pick(p, 'networkProfile.networkInterfaces') as Record<string, unknown>[] | undefined) ?? [];
+  const nicsRaw = pick(p, 'networkProfile.networkInterfaces');
+  const nics = Array.isArray(nicsRaw) ? (nicsRaw as Record<string, unknown>[]) : [];
   const ip =
     nics
-      .flatMap((n) => ((n.ipAddresses as Record<string, unknown>[] | undefined) ?? []).map((a) => str(a.address)))
+      .flatMap((n) => (Array.isArray(n?.ipAddresses) ? (n.ipAddresses as Record<string, unknown>[]) : []).map((a) => str(a?.address)))
       .find((a) => a && /^\d{1,3}(\.\d{1,3}){3}$/.test(a) && !a.startsWith('169.254.') && !a.startsWith('127.')) ?? null;
   const cores = num(pick(det, 'logicalCoreCount', 'coreCount', 'processorCount'));
   const ramGb = num(pick(det, 'totalPhysicalMemoryInGigabytes')) ?? (num(pick(det, 'totalPhysicalMemoryInBytes')) ? Math.round(num(pick(det, 'totalPhysicalMemoryInBytes'))! / 1024 ** 3) : null);
@@ -122,6 +130,7 @@ export function mapArc(r: Record<string, unknown>, opts: CollectOptions, missing
     cloud_id: null,
     power: connected ? 'on' : status ? 'off' : null,
     health: connected ? 'ok' : 'warn',
+    stale: !connected && (!since || Date.now() - Date.parse(since) > opts.settings.staleDays * 86_400_000),
     health_note: connected ? null : `${status ?? 'Unknown status'}${since ? ` since ${fmtDay(since)} (${ago(since)})` : ''}`,
     last_activity: connected ? new Date().toISOString() : since,
     url: id ? `https://portal.azure.com/#@/resource${id}` : null,
@@ -178,17 +187,26 @@ export async function collectAzureVms(cfg: AzureVmConfig, opts: CollectOptions):
   const found: VmFinding[] = [];
   const warnings: string[] = [];
   const missing: Record<string, number> = {};
+  let partial = false;
   if (cfg.includeArc) {
-    const arc = await resourceGraph(cfg, token, ARC_QUERY, opts);
+    const { rows: arc, truncated } = await resourceGraph(cfg, token, ARC_QUERY, opts);
     found.push(...arc.map((r) => mapArc(r, opts, missing)));
-    if (!arc.length) warnings.push('Azure Arc: no Arc-enabled servers visible – does the identity have "Reader" on the subscriptions with the Arc resources?');
+    if (!arc.length) {
+      partial = true;
+      warnings.push('Azure Arc: no Arc-enabled servers visible – does the identity have "Reader" on the subscriptions with the Arc resources?');
+    }
+    if (truncated) {
+      partial = true;
+      warnings.push('Azure Arc: more than 200 000 machines – the list was cut off');
+    }
   }
   if (cfg.includeAzureVms) {
-    const vms = await resourceGraph(cfg, token, VM_QUERY, opts);
+    const { rows: vms, truncated } = await resourceGraph(cfg, token, VM_QUERY, opts);
+    if (truncated) partial = true;
     const ips = new Map<string, string>();
     if (vms.length) {
       try {
-        const nics = await resourceGraph(cfg, token, NIC_QUERY, { ...opts, probe: false });
+        const { rows: nics } = await resourceGraph(cfg, token, NIC_QUERY, { ...opts, probe: false });
         for (const n of nics) {
           const vmId = str(n.vmId);
           const ip = str(n.ip);
@@ -201,5 +219,5 @@ export async function collectAzureVms(cfg: AzureVmConfig, opts: CollectOptions):
     found.push(...vms.map((r) => mapAzureVm(r, ips)));
   }
   for (const [field, n] of Object.entries(missing)) warnings.push(`Azure Arc: ${field} missing on ${n} machine(s) – their platform stays unknown`);
-  return { found: found.filter((f) => f.name), warnings };
+  return { found: found.filter((f) => f.name), warnings, partial };
 }

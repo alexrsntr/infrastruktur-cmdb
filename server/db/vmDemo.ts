@@ -64,6 +64,7 @@ function finding(vm: DemoVm, category: VmCategory, extra: Partial<VmFinding> = {
         virtual: null,
         last_activity: logon,
         health: vm.ad === 'stale' ? 'warn' : 'ok',
+        stale: vm.ad === 'stale',
         health_note: vm.ad === 'stale' ? `Last logon ${daysText(days)}` : null,
         facts: [
           ['OU', `Servers › ${vm.plant} › ${vm.platform === 'Azure' ? 'Azure' : 'Production'}`],
@@ -127,6 +128,7 @@ function finding(vm: DemoVm, category: VmCategory, extra: Partial<VmFinding> = {
         virtual: null,
         last_activity: contact,
         health: vm.patch === 'silent' || critical ? 'warn' : 'ok',
+        stale: vm.patch === 'silent',
         health_note: vm.patch === 'silent' ? `Agent last contact ${daysText(days)}` : critical ? `${critical} critical patch(es) missing` : null,
         facts: [
           ['Agent last contact', `${date(contact)} (${days ? daysText(days) : 'today'})`],

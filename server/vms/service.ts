@@ -91,13 +91,31 @@ async function loadSource(pool: Pool, sourceId: string): Promise<VmSourceRow> {
   return rows[0];
 }
 
-/** Stores and merges findings in one transaction */
-async function merge(pool: Pool, source: VmSourceRow, findings: VmFinding[], complete: boolean): Promise<MergeStats> {
+/** One merge at a time: sources that report the same new VM in parallel must not create it twice */
+const MERGE_LOCK_ID = 727_008;
+
+/**
+ * Stores and merges findings in one transaction.
+ * complete: the list is everything the source knows – what it no longer reports gets "missing since".
+ * An empty list never counts as complete (a source that suddenly reports nothing is broken, not empty).
+ */
+async function merge(pool: Pool, source: VmSourceRow, findings: VmFinding[], complete: boolean, warnings: string[]): Promise<MergeStats> {
   return withTransaction(pool, async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock($1)', [MERGE_LOCK_ID]);
+    let full = complete;
+    if (full && !findings.length) {
+      const { rows } = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM vm_observation WHERE source_id = $1 AND missing_since IS NULL', [source.id]);
+      if (rows[0].n > 0) {
+        full = false;
+        warnings.push('The source reported nothing – the known VMs are not marked as missing. Check the account / permissions.');
+      }
+    }
     const settings = await loadVmSettings(db);
     const ctx = new MergeContext(db, settings, source.name);
     await ctx.load();
-    return mergeFindings(ctx, source.id, source.auto_create, findings, complete);
+    const stats = await mergeFindings(ctx, source.id, source.auto_create, findings, full);
+    warnings.push(...ctx.warnings);
+    return stats;
   });
 }
 
@@ -111,8 +129,9 @@ export async function runVmSource(pool: Pool, config: Config, sourceId: string, 
   try {
     const settings = await loadVmSettings(pool);
     const result = await collectFindings(source, settings, vmSecretsOf(config, source.secrets_enc), deps);
-    warnings = result.warnings;
-    stats = await merge(pool, source, result.found, true);
+    warnings = [...result.warnings];
+    if (result.partial) warnings.push('Incomplete read – VMs that were not reported this time are not marked as missing');
+    stats = await merge(pool, source, result.found, !result.partial, warnings);
   } catch (err) {
     error = describeError(err);
     log.warn('vm inventory: run failed', { source: source.name, error: error.split('\n')[0] });
@@ -126,12 +145,13 @@ export async function ingestFindings(pool: Pool, sourceId: string, findings: VmF
   const { rows: runs } = await pool.query<{ id: string }>(`INSERT INTO vm_run (source_id, trigger) VALUES ($1, 'push') RETURNING id`, [sourceId]);
   let stats: MergeStats = { found: 0, created: 0, linked: 0, review: 0, skipped: 0, missing: 0 };
   let error: string | null = null;
+  const warnings: string[] = [];
   try {
-    stats = await merge(pool, source, findings, complete);
+    stats = await merge(pool, source, findings, complete, warnings);
   } catch (err) {
     error = describeError(err);
   }
-  return finishRun(pool, source, runs[0].id, 'push', stats, [], error);
+  return finishRun(pool, source, runs[0].id, 'push', stats, warnings, error);
 }
 
 // ---------------------------------------------------------------------------- schedule
