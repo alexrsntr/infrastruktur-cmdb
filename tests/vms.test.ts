@@ -6,13 +6,14 @@ import type { Config } from '../server/config';
 import type { LdapClientLike } from '../server/discovery/ad';
 import { ldapHint, ouPath } from '../server/vms/connectors/ad';
 import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
+import { collectRubrikVms, mapRubrik } from '../server/vms/connectors/rubrik';
 import { tlsTrustOptions, type HttpRequest, type HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
 import { runDueVmSources } from '../server/vms/service';
 import { MergeContext, mergeFindings } from '../server/vms/merge';
 import { withTransaction } from '../server/db/pool';
 import { vmChips } from '../server/routes/vms';
-import { DEFAULT_VM_SETTINGS, looksLikeVm, normalizeVmName, platformFromHardware, type VmListResponse, type VmObservation, type VmSource } from '../shared/vms';
+import { DEFAULT_VM_SETTINGS, looksLikeVm, normalizeVmName, platformFromHardware, type VmIdleSource, type VmListResponse, type VmObservation, type VmSource } from '../shared/vms';
 import { login, setupTestApp, type Session } from './helpers';
 
 let app: Express;
@@ -137,19 +138,32 @@ async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
   if (req.url === 'https://acme.my.rubrik.com/api/graphql') {
     const q = String(body.query);
     if (q.includes('vSphereVmNewConnection')) {
+      const where = (cluster: string, ...path: string[]) => (q.includes('physicalPath') ? { cluster: { name: cluster }, physicalPath: path.map((name) => ({ name })) } : {});
       if (!body.variables.after)
         return ok({
           data: {
             vSphereVmNewConnection: {
               pageInfo: { hasNextPage: true, endCursor: 'c1' },
               edges: [
-                { node: { id: 'v1', name: 'MUCVMMES01', isRelic: false, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(3) } } },
+                { node: { id: 'v1', name: 'MUCVMMES01', isRelic: false, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(3) }, ...where('RBK-MUC', 'vcenter.corp.example.com', 'MUC', 'muc-esx01') } },
                 { node: { id: 'v2', name: 'MUCVMMES01 (old)', isRelic: false, effectiveSlaDomain: { name: 'Bronze' }, newestSnapshot: { date: iso(1) } } },
               ],
             },
           },
         });
-      return ok({ data: { vSphereVmNewConnection: { pageInfo: { hasNextPage: false, endCursor: null }, edges: [{ node: { id: 'v3', name: 'MUCVMOLD01', isRelic: true, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(90) } } }, { node: { id: 'v4', name: 'CHIVMDC02', isRelic: false, effectiveSlaDomain: { name: 'UNPROTECTED' }, newestSnapshot: null } }] } } });
+      return ok({
+        data: {
+          vSphereVmNewConnection: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            edges: [
+              { node: { id: 'v3', name: 'MUCVMOLD01', isRelic: true, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(90) } } },
+              { node: { id: 'v4', name: 'CHIVMDC02', isRelic: false, effectiveSlaDomain: { name: 'UNPROTECTED' }, newestSnapshot: null } },
+              // the same VM a second time: a copy on the DR site that is backed up as well
+              { node: { id: 'v5', name: 'MUCVMMES01', isRelic: false, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(4) }, ...where('RBK-DR', 'vcenter-dr.corp.example.com', 'DR', 'dr-esx01') } },
+            ],
+          },
+        },
+      });
     }
     if (q.includes('hypervVirtualMachines')) {
       if (q.includes('isRelic')) return ok({ errors: [{ message: 'Cannot query field "isRelic" on type "HypervVirtualMachine".' }] });
@@ -393,6 +407,18 @@ describe('merging', () => {
     const chi = (await observations('CHIVMDC02'))[0];
     expect(chi.data).toMatchObject({ health: 'bad', health_note: expect.stringContaining('Not protected') });
     expect((await observations('HAMVMFS01')).find((x) => x.category === 'backup')).toMatchObject({ state: 'linked' });
+    expect(calls.some((c) => c.url.endsWith('/api/graphql') && String(c.body).includes('gcpNativeGceInstances') && String(c.body).includes('physicalPath'))).toBe(false);
+  });
+
+  it('Rubrik knows a VM twice: both objects belong to the one VM and show where they are', async () => {
+    const vm = await vmByName('MUCVMMES01');
+    const backup = (await observations('MUCVMMES01')).filter((x) => x.category === 'backup' && x.name === 'MUCVMMES01');
+    expect(backup).toHaveLength(2);
+    expect(backup.every((x) => x.state === 'linked' && x.asset_id === vm.id && x.source_id === sources.rubrik)).toBe(true);
+    const d = (await viewer.get(`/api/vms/${vm.id}/sources`).expect(200)).body as { observations: VmObservation[] };
+    const facts = d.observations.filter((o) => o.category === 'backup').map((o) => Object.fromEntries(o.data.facts ?? []));
+    expect(facts).toContainEqual(expect.objectContaining({ Location: 'vcenter.corp.example.com › MUC › muc-esx01', 'Rubrik cluster': 'RBK-MUC' }));
+    expect(facts).toContainEqual(expect.objectContaining({ Location: 'vcenter-dr.corp.example.com › DR › dr-esx01', 'Rubrik cluster': 'RBK-DR' }));
   });
 
   it('a second run changes nothing and creates nothing twice', async () => {
@@ -412,6 +438,8 @@ describe('VM list', () => {
     expect(byName.MUCVMSQL02.platform).toBe('VMware vSphere');
     expect(byName.MUCVMMES01.gaps).toEqual(['arc_warn', 'backup_warn']);
     expect(byName.MUCVMMES01.power).toBe('off');
+    // AD, Azure Arc, patch management, backup – Rubrik knows it twice, but it is one source
+    expect(byName.MUCVMMES01.sources).toBe(4);
     expect(byName.MUCVMAZ01.chips.cloud).toMatchObject({ category: 'azure', state: 'ok' });
     expect(byName.MUCVMAZ01.power).toBe('on');
     expect(byName.PRGVMPRT01.gaps).toEqual(['gone']);
@@ -508,6 +536,26 @@ describe('failures and troubleshooting', () => {
       expect(s.last_run).toMatchObject({ status: 'error' });
     } finally {
       state.azureForbidden = false;
+    }
+  });
+
+  it('a source that is set up but delivers nothing is shown on the VM page – with the reason for administrators', async () => {
+    const zoho = (await admin.post('/api/vm-sources', { ...meSource, name: 'Zoho', secrets: { clientSecret: 'zoho-secret', refreshToken: 'expired' } }).expect(201)).body as VmSource;
+    try {
+      const vm = await vmByName('MUCVMSQL02');
+      const sourcesOf = async (s: Session, id = vm.id) => (await s.get(`/api/vms/${id}/sources`).expect(200)).body as { idle_sources: VmIdleSource[] };
+      expect((await sourcesOf(admin)).idle_sources).toEqual([expect.objectContaining({ id: zoho.id, name: 'Zoho', kind: 'manageengine', category: 'patch', last_run_at: null, last_status: null })]);
+      expect((await run(zoho.id)).status).toBe('error');
+      expect((await sourcesOf(admin)).idle_sources).toEqual([expect.objectContaining({ id: zoho.id, last_status: expect.stringContaining('Zoho sign-in failed: invalid_code') })]);
+      // the error text is for administrators only
+      expect((await sourcesOf(viewer)).idle_sources).toEqual([expect.objectContaining({ id: zoho.id, last_run_at: expect.any(String), last_status: null })]);
+      // devices that are not VMs do not list them
+      expect((await sourcesOf(admin, (await vmByName('muc-esx01')).id)).idle_sources).toEqual([]);
+      // disabled: not expected any more
+      await admin.put(`/api/vm-sources/${zoho.id}`, { ...meSource, name: 'Zoho', enabled: false, secrets: {} }).expect(200);
+      expect((await sourcesOf(admin)).idle_sources).toEqual([]);
+    } finally {
+      await admin.del(`/api/vm-sources/${zoho.id}`).expect(204);
     }
   });
 
@@ -710,6 +758,39 @@ describe('Active Directory without exporting a certificate', () => {
     expect(tlsTrustOptions(TEST_CA).ca?.at(-1)).toBe(TEST_CA);
     expect(tlsTrustOptions(undefined)).toEqual({ rejectUnauthorized: true });
     expect(tlsTrustOptions(undefined, false)).toEqual({ rejectUnauthorized: false });
+  });
+});
+
+describe('Rubrik schema differences', () => {
+  const cfg = { url: 'https://acme.my.rubrik.com', clientId: 'c', objectTypes: ['vsphere' as const, 'gcp' as const] };
+  const collect = (http: (req: HttpRequest) => Promise<HttpResponse>) => collectRubrikVms(cfg, { settings: DEFAULT_VM_SETTINGS, secrets: { clientSecret: 's' }, deps: { http } });
+
+  it('location fields the schema does not know are left out – without a warning', async () => {
+    const queries: string[] = [];
+    const res = await collect(async (req) => {
+      if (req.url.endsWith('/api/client_token')) return ok({ access_token: 't' });
+      const q = String(JSON.parse(req.body!).query);
+      queries.push(q);
+      if (q.includes('physicalPath')) return ok({ errors: [{ message: 'Cannot query field "physicalPath" on type "VsphereVm".' }] });
+      const root = q.includes('vSphereVmNewConnection') ? 'vSphereVmNewConnection' : 'gcpNativeGceInstances';
+      const edges = root === 'vSphereVmNewConnection' ? [{ node: { id: 'v1', name: 'BIEVMAPP2', isRelic: false, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(0) } } }] : [];
+      return ok({ data: { [root]: { pageInfo: { hasNextPage: false }, edges } } });
+    });
+    expect(res.warnings).toEqual([]);
+    expect(res.partial).toBe(false);
+    expect(res.found.map((f) => f.facts?.map(([k]) => k))).toEqual([['Object type', 'SLA domain', 'Last snapshot']]);
+    // vSphere: with location, then without; GCP: never with location
+    expect(queries.map((q) => [q.includes('gcp') ? 'gcp' : 'vsphere', q.includes('physicalPath')])).toEqual([
+      ['vsphere', true],
+      ['vsphere', false],
+      ['gcp', false],
+    ]);
+  });
+
+  it('the VM itself at the end of the path is not repeated as location', () => {
+    const f = mapRubrik('hyperv', { id: 'h1', name: 'BIEVMAPP2', isRelic: false, effectiveSlaDomain: { name: 'BIE default SLA' }, newestSnapshot: { date: iso(0) }, cluster: { name: 'BIE-RBK' }, physicalPath: [{ name: 'BIE-RBK' }, { name: 'BIEHVCL01' }, { name: 'biehv03' }, { name: 'bievmapp2' }] }, 48, 'https://acme.my.rubrik.com/');
+    expect(Object.fromEntries(f.facts ?? [])).toMatchObject({ Location: 'BIE-RBK › BIEHVCL01 › biehv03' });
+    expect(Object.fromEntries(f.facts ?? [])).not.toHaveProperty('Rubrik cluster');
   });
 });
 

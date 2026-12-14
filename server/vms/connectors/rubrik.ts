@@ -19,6 +19,13 @@ const ROOT: Record<RubrikObjectType, string> = {
 
 const FULL_FIELDS = 'id name isRelic effectiveSlaDomain { name } newestSnapshot { date }';
 const MINIMAL_FIELDS = 'id name';
+/**
+ * Where the object lives (Rubrik cluster, vCenter / SCVMM / cluster / host). Explains why one VM is found twice
+ * (e.g. a Hyper-V replica, or a host that is registered twice). Only objects of a Rubrik cluster have these fields;
+ * if the schema does not know them, the query without them is used – no warning.
+ */
+const LOCATION_FIELDS = 'cluster { name } physicalPath { name }';
+const WITH_LOCATION: RubrikObjectType[] = ['vsphere', 'hyperv', 'nutanix'];
 
 export function rubrikQuery(type: RubrikObjectType, fields: string, pageSize = 500): string {
   return `query CmdbVms($after: String) { ${ROOT[type]}(first: ${pageSize}, after: $after) { pageInfo { hasNextPage endCursor } edges { node { ${fields} } } } }`;
@@ -110,6 +117,11 @@ export function mapRubrik(type: RubrikObjectType, n: Record<string, unknown>, ma
     note = `Last snapshot ${ago(snap)}`;
   }
   const meta = RUBRIK_OBJECT_TYPE_META[type];
+  const cluster = str((n.cluster as Record<string, unknown> | undefined)?.name);
+  const path = (Array.isArray(n.physicalPath) ? (n.physicalPath as Record<string, unknown>[]) : [])
+    .map((p) => str(p?.name))
+    .filter((p): p is string => !!p);
+  if (path.length && path[path.length - 1].toLowerCase() === name.trim().toLowerCase()) path.pop();
   return {
     key: `${type}:${String(n.id ?? name)}`,
     name: name.trim(),
@@ -125,6 +137,8 @@ export function mapRubrik(type: RubrikObjectType, n: Record<string, unknown>, ma
       ['Object type', meta.label.replace(/s$/, '')],
       ['SLA domain', sla ?? (hasSlaField ? 'none' : '–')],
       ['Last snapshot', snap ? `${fmtDay(snap)} (${ago(snap)})` : '–'],
+      ...(path.length ? ([['Location', path.join(' › ')]] as [string, string][]) : []),
+      ...(cluster && !path.some((p) => p.toLowerCase() === cluster.toLowerCase()) ? ([['Rubrik cluster', cluster]] as [string, string][]) : []),
       ...(relic ? ([['Relic', 'yes – VM deleted']] as [string, string][]) : []),
     ],
     raw: n,
@@ -140,10 +154,18 @@ export async function collectRubrikVms(cfg: RubrikVmConfig, opts: CollectOptions
   let partial = false;
   for (const type of types) {
     let nodes: Record<string, unknown>[] | null = null;
-    try {
-      nodes = await readType(cfg, token, type, FULL_FIELDS, opts);
-    } catch (err) {
-      if (err instanceof VmSourceError) throw err;
+    let fullError: unknown = null;
+    for (const fields of WITH_LOCATION.includes(type) ? [`${FULL_FIELDS} ${LOCATION_FIELDS}`, FULL_FIELDS] : [FULL_FIELDS]) {
+      try {
+        nodes = await readType(cfg, token, type, fields, opts);
+        break;
+      } catch (err) {
+        if (err instanceof VmSourceError) throw err;
+        fullError = err;
+      }
+    }
+    if (!nodes) {
+      const err = fullError;
       try {
         nodes = await readType(cfg, token, type, MINIMAL_FIELDS, opts);
         warnings.push(`Rubrik ${RUBRIK_OBJECT_TYPE_META[type].label}: SLA / snapshot fields not available (${(err as Error).message.slice(0, 200)}) – only names were read`);

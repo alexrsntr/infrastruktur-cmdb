@@ -11,7 +11,7 @@ export type VmSourceKind = (typeof VM_SOURCE_KINDS)[number];
 export const VM_SOURCE_KIND_META: Record<VmSourceKind, { label: string; description: string }> = {
   ad: { label: 'Active Directory', description: 'Computer objects of one domain over LDAPS (one source per domain)' },
   azure: { label: 'Azure Arc & Azure VMs', description: 'Arc-enabled servers and Azure virtual machines of all subscriptions, through Azure Resource Graph' },
-  manageengine: { label: 'Patch management (ManageEngine)', description: 'Computers with agent and patch status from Endpoint Central or Patch Manager Plus (cloud or on-premises)' },
+  manageengine: { label: 'Patch management (ManageEngine / Zoho)', description: 'Computers with agent and patch status from Endpoint Central or Patch Manager Plus (cloud or on-premises)' },
   rubrik: { label: 'Backup (Rubrik Security Cloud)', description: 'Protected virtual machines (vSphere, Hyper-V, Azure, GCP, Nutanix) with SLA domain and last snapshot' },
   push: { label: 'Push API', description: 'Your own scripts report VMs with an API token (for anything the central tools do not know)' },
 };
@@ -82,6 +82,34 @@ export interface PushVmConfig {
 }
 
 export type VmSourceConfig = AdVmConfig | AzureVmConfig | ManageEngineVmConfig | RubrikVmConfig | PushVmConfig;
+
+/** The chip a source counts for */
+export function vmSourceCategory(kind: VmSourceKind, config: unknown): VmCategory {
+  const c = (config ?? {}) as Partial<AzureVmConfig & PushVmConfig>;
+  switch (kind) {
+    case 'ad':
+      return 'ad';
+    case 'azure':
+      return c.includeArc === false && c.includeAzureVms !== false ? 'azure' : 'arc';
+    case 'manageengine':
+      return 'patch';
+    case 'rubrik':
+      return 'backup';
+    case 'push':
+      return c.category && (VM_CATEGORIES as readonly string[]).includes(c.category) ? c.category : 'other';
+  }
+}
+
+/** An enabled source without a single current finding: never ran, failed every time or found nothing */
+export interface VmIdleSource {
+  id: string;
+  name: string;
+  kind: VmSourceKind;
+  category: VmCategory;
+  last_run_at: string | null;
+  /** summary of the last run – administrators only */
+  last_status: string | null;
+}
 
 /** Stored encrypted; the API only says which values are set */
 export interface VmSourceSecrets {

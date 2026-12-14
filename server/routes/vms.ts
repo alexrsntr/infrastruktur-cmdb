@@ -1,7 +1,7 @@
 import express, { Router, type Request } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import type { CurrentUser } from '../../shared/model';
+import { can, type CurrentUser } from '../../shared/model';
 import {
   RUBRIK_OBJECT_TYPES,
   VM_CATEGORIES,
@@ -10,12 +10,14 @@ import {
   VM_PLATFORMS,
   VM_SECRET_KEYS,
   VM_SOURCE_KINDS,
+  vmSourceCategory,
   type PushVmConfig,
   type VmCategory,
   type VmChip,
   type VmChipSlot,
   type VmFinding,
   type VmGap,
+  type VmIdleSource,
   type VmListItem,
   type VmListResponse,
   type VmObservationData,
@@ -149,6 +151,7 @@ const isWindows = (os: string | null | undefined) => !!os && /windows/i.test(os)
 
 interface LinkedObs {
   asset_id: string;
+  source_id: string;
   category: VmCategory;
   data: VmObservationData;
   missing_since: string | null;
@@ -158,7 +161,7 @@ interface LinkedObs {
 /** Chips and gaps of one VM */
 export function vmChips(
   vm: { os: string | null; attributes: Record<string, unknown> },
-  obs: LinkedObs[],
+  obs: Omit<LinkedObs, 'source_id'>[],
   active: Set<VmCategory>,
 ): { chips: Record<VmChipSlot, VmChip>; gaps: VmGap[]; platform: string | null; power: 'on' | 'off' | null } {
   const present = obs.filter((o) => !o.missing_since);
@@ -280,7 +283,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const ids = vms.map((v) => v.id);
     const { rows: obs } = ids.length
       ? await pool.query<LinkedObs>(
-          `SELECT o.asset_id, o.category, o.data, o.missing_since, s.name AS source_name FROM vm_observation o JOIN vm_source s ON s.id = o.source_id
+          `SELECT o.asset_id, o.source_id, o.category, o.data, o.missing_since, s.name AS source_name FROM vm_observation o JOIN vm_source s ON s.id = o.source_id
            WHERE o.state = 'linked' AND s.enabled AND o.asset_id = ANY($1::uuid[])`,
           [ids],
         )
@@ -291,7 +294,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     let items: VmListItem[] = vms.map((v) => {
       const mine = byAsset.get(v.id) ?? [];
       const c = vmChips(v, mine, active);
-      return { id: v.id, name: v.name, fqdn: v.fqdn, os: v.os, status: v.status, plant_id: v.plant_id, plant_code: v.plant_code, platform: c.platform, last_seen_at: v.last_seen_at, power: c.power, chips: c.chips, gaps: c.gaps, sources: mine.filter((o) => !o.missing_since).length };
+      return { id: v.id, name: v.name, fqdn: v.fqdn, os: v.os, status: v.status, plant_id: v.plant_id, plant_code: v.plant_code, platform: c.platform, last_seen_at: v.last_seen_at, power: c.power, chips: c.chips, gaps: c.gaps, sources: new Set(mine.filter((o) => !o.missing_since).map((o) => o.source_id)).size };
     });
     const platform = queryString(req.query.platform);
     if (platform) items = items.filter((i) => i.platform === platform);
@@ -321,7 +324,18 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const { rows } = await pool.query(`SELECT ${OBS_SELECT} ${OBS_FROM} WHERE o.asset_id = $1 AND o.state = 'linked' ORDER BY o.category, s.name`, [id]);
     const active = await activeCategories(pool);
     const c = vmChips({ os: a[0].os, attributes: a[0].attributes ?? {} }, rows.map((o) => ({ ...(o as LinkedObs), asset_id: id })), active);
-    res.json({ observations: rows, chips: c.chips, gaps: c.gaps, active_categories: [...active] });
+    // sources that are set up but deliver nothing (yet) would otherwise be invisible here
+    let idle: VmIdleSource[] = [];
+    if (a[0].type === 'vm') {
+      const { rows: src } = await pool.query<{ id: string; name: string; kind: VmSourceKind; config: unknown; last_run_at: string | null; last_status: string | null }>(
+        `SELECT s.id, s.name, s.kind, s.config, s.last_run_at, s.last_status FROM vm_source s
+         WHERE s.enabled AND NOT EXISTS (SELECT 1 FROM vm_observation o WHERE o.source_id = s.id AND o.missing_since IS NULL)
+         ORDER BY s.name`,
+      );
+      const admin = can(req.user!.role, 'settings.manage');
+      idle = src.map((s) => ({ id: s.id, name: s.name, kind: s.kind, category: vmSourceCategory(s.kind, s.config), last_run_at: s.last_run_at, last_status: admin ? s.last_status : null }));
+    }
+    res.json({ observations: rows, chips: c.chips, gaps: c.gaps, active_categories: [...active], idle_sources: idle });
   });
 
   // ------------------------------------------------------------ findings / review

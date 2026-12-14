@@ -65,6 +65,11 @@ Das VM-Inventar ist auf `main`, also im Image **`ghcr.io/alexrsntr/infrastruktur
     Beide Wege zeigen eine Warnung.
   Das gilt auch, wenn eine Firewall TLS aufbricht.
 - **Rubrik / Zoho-Cloud nicht erreichbar**: ausgehendes HTTPS ins Internet freigeben (Firewall-FQDN-Regeln).
+- **Zoho fehlt auf der VM-Seite**: Ist die Quelle eingerichtet, aber ohne Daten, zeigt die VM-Seite eine gestrichelte
+  Karte *Patch management: no data yet* mit dem Fehler des letzten Laufs (z. B. *invalid_code* = Refresh-Token oder
+  Rechenzentrum `.eu`/`.com` falsch). Ohne Karte ist keine aktive Quelle der Art *Patch management (ManageEngine / Zoho)* angelegt.
+- **Backup-Karte „This source knows the VM twice“**: Rubrik hat zwei Objekte mit diesem Namen. Die Zeile *Location*
+  zeigt, wo sie liegen (z. B. Hyper-V-Replikat auf einem anderen Host, Host über SCVMM und direkt registriert).
 
 ## Was noch nicht gegen die echten Systeme getestet ist
 

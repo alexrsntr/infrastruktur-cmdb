@@ -15,7 +15,11 @@ from the Arc hardware information (e.g. `VMware, Inc.` → VMware vSphere) and f
 
 Menu **VMs** shows the list with one chip per source (green found · orange outdated / offline · red missing ·
 dashed not expected), the gaps and filters. A VM's device page shows what every source reports and where they
-disagree. **VMs → Sources & review** is where administrators connect the sources and where editors decide
+disagree – one card per source. If a source knows the VM more than once (e.g. Rubrik has a Hyper-V replica or a host
+that is registered twice), the card lists every object with its location instead of showing the source twice.
+A source that is set up but has not delivered any data yet (never ran, sign-in failed, empty list) gets a dashed
+"no data yet" card with the result of its last run (the error text for administrators only).
+**VMs → Sources & review** is where administrators connect the sources and where editors decide
 the cases that are not clear.
 
 ## How findings are merged
@@ -104,7 +108,9 @@ Field names differ between products and builds: everything that cannot be read b
 3. Outbound HTTPS to the RSC address.
 
 Object types that the schema of your RSC version does not know are skipped with a warning; if SLA / snapshot fields
-are not available, only names are read.
+are not available, only names are read. For vSphere, Hyper-V and Nutanix the location (vCenter / SCVMM / cluster / host
+and Rubrik cluster) is read as well – it tells two objects with the same name apart. If the schema does not know these
+fields, they are left out without a warning.
 
 ### Push API
 
@@ -152,6 +158,8 @@ Behind an HTTP proxy (e.g. local test in the company network): start Node.js wit
 | ManageEngine 401 / 403 | token or scopes | READ scopes / API permission of the user |
 | ManageEngine 404 | wrong URL | console address, API 1.4 |
 | Rubrik sign-in failed | secret rotated / account deleted | new secret |
+| Backup card shows *This source knows the VM twice* | two Rubrik objects with the same name (Hyper-V replica, host registered via SCVMM and directly, …) | compare *Location*; remove the duplicate registration in Rubrik or exclude the replica from the SLA |
+| Device page: *Patch management: no data yet* | the source never delivered (e.g. Zoho *invalid_code*) | see the error on the card and under Runs, *Check connection* |
 | Warning *field … missing* | product / build uses other field names | check *Raw data*, the VMs are merged anyway |
 
 Runs, warnings and errors: **VMs → Sources & review → Runs**. Every run and every decision is in the audit log.

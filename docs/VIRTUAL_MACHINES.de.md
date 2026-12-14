@@ -144,6 +144,10 @@ Feldnamen (`properties.detectedProperties`) werden vorab im Resource Graph Explo
    - Chips „Gefunden in“ je Quelle.
 2. **VM-Detail**
    - Die normale Geräteseite, ergänzt um je eine Karte pro Quelle mit den wichtigsten Fakten und einem Link ins Tool.
+   - Kennt eine Quelle die VM mehrfach (z. B. Rubrik: Hyper-V-Replikat oder doppelt registrierter Host), stehen alle
+     Objekte mit ihrem Ort in **einer** Karte – die Quelle erscheint nicht doppelt.
+   - Eine eingerichtete Quelle ohne Daten (noch nie gelaufen, Anmeldung fehlgeschlagen, leere Liste) erscheint als
+     gestrichelte Karte „no data yet“ mit dem Ergebnis des letzten Laufs (Fehlertext nur für Administratoren).
    - Dazu ein Feldvergleich, in dem Abweichungen markiert sind.
 3. **Quellen & Prüfung**
    - Status je Quelle: letzter Lauf, Anzahl, Warnungen wie ablaufende Secrets.
