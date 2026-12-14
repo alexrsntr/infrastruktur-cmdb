@@ -1,7 +1,11 @@
 # VM-Inventar – Architektur und Plan
 
-> Status: **Entwurf zur Freigabe**. Es ist noch nichts umgesetzt.
-> Dieses Dokument beschreibt den geplanten Ausbau auf dem Branch `feature/virtual-machines`.
+> Status: **Phasen 1–3 umgesetzt** auf Branch `feature/virtual-machines`:
+> - Fundament
+> - Konnektoren AD, Azure Arc / Azure, ManageEngine (Cloud und On-Prem), Rubrik Security Cloud, Push-API
+> - Lücken und Hinweise
+>
+> Einrichtung und Fehlerbehebung: [VIRTUAL_MACHINES.md](VIRTUAL_MACHINES.md) · Testanleitung: [VIRTUAL_MACHINES-TEST.de.md](VIRTUAL_MACHINES-TEST.de.md)
 
 ## Ziel
 

@@ -80,6 +80,7 @@ const configSchemas: Record<VmSourceKind, z.ZodType<Record<string, unknown>>> = 
     url: httpsUrl,
     clientId: reqText(300),
     objectTypes: z.array(z.enum(RUBRIK_OBJECT_TYPES)).min(1).default(['vsphere', 'hyperv', 'azure', 'gcp']),
+    caPem: pem,
   }),
   push: z.object({ category: z.enum(VM_CATEGORIES).default('other') }),
 };

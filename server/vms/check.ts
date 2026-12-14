@@ -88,8 +88,9 @@ function target(source: Pick<VmSourceRow, 'kind' | 'config'>): { host: string; p
         return { host: u.hostname, port: Number(u.port) || (u.protocol === 'http:' ? 80 : 443), tls: u.protocol === 'https:', ca: c.caPem };
       }
       case 'rubrik': {
-        const u = new URL((source.config as unknown as RubrikVmConfig).url);
-        return { host: u.hostname, port: Number(u.port) || 443, tls: true };
+        const c = source.config as unknown as RubrikVmConfig;
+        const u = new URL(c.url);
+        return { host: u.hostname, port: Number(u.port) || 443, tls: true, ca: c.caPem };
       }
       default:
         return null;

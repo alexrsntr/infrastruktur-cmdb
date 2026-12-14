@@ -42,6 +42,7 @@ import { QualityBadge } from '../components/QualityBadge';
 import { ExternalRefsCard, MonitoringTag } from '../components/ExternalRefsCard';
 import { WarrantyDate } from '../components/Tags';
 import { StatusDot, TypeIcon } from '../components/Simple';
+import { VmSourcesCard } from '../components/VmSourcesCard';
 
 /** label/value rows of the About card – only filled values unless `all` */
 function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
@@ -271,6 +272,8 @@ export function AssetPage() {
           </>
         }
       />
+
+      <VmSourcesCard asset={a} />
 
       <Row gutter={[20, 20]}>
         <Col xs={24} xl={9}>

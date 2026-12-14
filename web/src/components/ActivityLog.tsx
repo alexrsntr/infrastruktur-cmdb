@@ -82,6 +82,8 @@ const ACTION_TEXT: Record<string, string> = {
   'datacenter.link.add': 'added a link',
   'datacenter.link.update': 'changed a link',
   'datacenter.link.remove': 'removed a link',
+  'vm.link': 'linked a VM inventory finding',
+  'vm.unlink': 'unlinked a VM inventory finding',
 };
 
 /** What happened, e.g. "changed" or "added a device" */

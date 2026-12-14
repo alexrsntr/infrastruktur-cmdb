@@ -578,3 +578,18 @@ button.stat-tile:focus-visible {
 .db-storage-banner {
   margin-bottom: 16px;
 }
+
+/* VM inventory: one pill per source (found / outdated / missing / not expected) */
+.vm-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 650;
+  min-width: 72px;
+  line-height: 20px;
+  white-space: nowrap;
+}

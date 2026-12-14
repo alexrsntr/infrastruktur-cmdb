@@ -33,6 +33,7 @@ export async function rubrikToken(cfg: RubrikVmConfig, opts: CollectOptions): Pr
     res = await http({
       url: `${trimUrl(cfg.url)}/api/client_token`,
       method: 'POST',
+      ca: cfg.caPem,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ client_id: clientId, client_secret: opts.secrets.clientSecret, grant_type: 'client_credentials' }),
     });
@@ -62,6 +63,7 @@ async function readType(cfg: RubrikVmConfig, token: string, type: RubrikObjectTy
       res = await http({
         url: `${trimUrl(cfg.url)}/api/graphql`,
         method: 'POST',
+        ca: cfg.caPem,
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ query: rubrikQuery(type, fields, opts.probe ? 50 : 500), variables: { after } }),
         timeoutMs: 90_000,

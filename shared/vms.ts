@@ -59,6 +59,8 @@ export interface RubrikVmConfig {
   url: string;
   /** client ID of the service account (the secret is stored encrypted) */
   clientId?: string;
+  /** only when a firewall / proxy inspects TLS on the way to Rubrik */
+  caPem?: string;
   objectTypes: RubrikObjectType[];
 }
 
@@ -238,7 +240,7 @@ export const VM_GAPS = {
   ad_missing: { label: 'Not in AD', severity: 'warn' },
   ad_warn: { label: 'AD logon outdated', severity: 'warn' },
   patch_missing: { label: 'No patch agent', severity: 'warn' },
-  patch_warn: { label: 'Patch agent silent', severity: 'warn' },
+  patch_warn: { label: 'Patch warning', severity: 'warn' },
   backup_missing: { label: 'Not in backup', severity: 'bad' },
   backup_warn: { label: 'Backup outdated', severity: 'warn' },
   gone: { label: 'Gone? Stale only', severity: 'idle' },

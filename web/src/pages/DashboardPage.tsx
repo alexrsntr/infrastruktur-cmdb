@@ -14,6 +14,7 @@ import { StatTile } from '../components/Simple';
 import { ASSET_TYPE_ICONS } from '../components/icons';
 import { EntityLink, RecentActivityFeed } from '../components/ActivityLog';
 import { tintBg, tintFg } from '../lib/palette';
+import { VmAttentionCard } from '../components/VmChips';
 
 function greeting() {
   const h = dayjs().hour();
@@ -105,6 +106,8 @@ export function DashboardPage() {
                     </div>
                   )}
                 </Card>
+
+                <VmAttentionCard />
 
                 <Card title={scoped ? 'Your plants' : 'Plants'} extra={<Link to="/plants">Show all</Link>}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

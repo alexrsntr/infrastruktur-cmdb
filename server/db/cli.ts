@@ -2,6 +2,7 @@ import { loadConfig } from '../config';
 import { createPool } from './pool';
 import { migrate } from './migrate';
 import { seed } from './seed';
+import { seedVmDemo } from './vmDemo';
 
 const command = process.argv[2];
 
@@ -16,6 +17,7 @@ async function main() {
       await migrate(pool);
       const result = await seed(pool, { force: process.argv.includes('--force') });
       console.log(result);
+      if (!result.skipped) console.log('VM inventory demo:', await seedVmDemo(pool));
     } else {
       console.error('Usage: cli.ts migrate | seed [--force]');
       process.exitCode = 1;

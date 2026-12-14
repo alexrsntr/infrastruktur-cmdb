@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { DATACENTER_LAYOUT, drawFloorPlan, HALL_LAYOUT, OFFICE_LAYOUT, type Room } from './floorplan';
+import { seedVmDemo } from './vmDemo';
 
 /**
  * Demo data for development, testing and showcases. Sites, plant names and all
@@ -428,7 +429,9 @@ export async function seedDemoDataOnce(pool: Pool) {
   );
   if (rows[0].has_plants) return { skipped: true, reason: 'The database already contains plants' };
   if (rows[0].seeded_before) return { skipped: true, reason: 'Demo data was loaded before' };
-  return seed(pool);
+  const result = await seed(pool);
+  if (!result.skipped) await seedVmDemo(pool);
+  return result;
 }
 
 async function one(client: PoolClient, sql: string, params: unknown[]) {

@@ -12,6 +12,7 @@ systems (monitoring, ticket system, inventory scanners, automation) use it with 
 - [Tickets and other external references](#tickets-and-other-external-references)
 - [Webhooks](#webhooks)
 - [Discovery](#discovery)
+- [VM inventory](#vm-inventory)
 - [Examples](#examples)
 
 ## Authentication
@@ -243,6 +244,26 @@ See [SETUP.md](SETUP.md#auto-discovery). The API for discovery sources and the i
 | POST | `/api/discovery/items/{id}/ignore` | asset.write | |
 | POST | `/api/discovery/items/{id}/reset` | asset.write | Back to the inbox |
 | GET | `/api/assets/{id}/discovery` | read | What the sources found about a device |
+
+## VM inventory
+
+See [VIRTUAL_MACHINES.md](VIRTUAL_MACHINES.md).
+
+| Method | Path | Permission | |
+|---|---|---|---|
+| GET | `/api/vms?q=&plant=&platform=&gap=` | read | VMs with source chips, gaps and counts (plant scope applies) |
+| GET | `/api/vms/{id}/sources` | read | What every source reports about a device |
+| GET / POST / PUT / DELETE | `/api/vm-sources`, `/api/vm-sources/{id}` | settings.manage | Sources (secrets are only reported as `secrets_set`) |
+| POST | `/api/vm-sources/{id}/run?wait=true` | settings.manage | Start a run now |
+| POST | `/api/vm-sources/check` | settings.manage | "Check connection" for a source (saved: pass `id`) |
+| GET | `/api/vm-runs?sourceId=` | settings.manage | Recent runs with warnings and errors |
+| PUT | `/api/vm-sources/{id}/observations` | asset.write | Push API: `{ "items": [...], "complete": true }` |
+| GET | `/api/vm-observations?state=review` | asset.edit | Findings to review (`review`, `ignored`, `skipped`, `linked`) |
+| POST | `/api/vm-observations/{id}/link` | asset.edit | `{ "asset_id" }` |
+| POST | `/api/vm-observations/{id}/create` | asset.write | `{ "plant_id" }` – create the VM |
+| POST | `/api/vm-observations/{id}/ignore`, `/unlink`, `/reset` | asset.edit | |
+| GET | `/api/vm-observations/{id}/raw` | asset.edit | Original record of the source |
+| GET / PUT | `/api/vm-settings` | read / settings.manage | Name pattern, plant code letters, platform rules |
 
 ## Examples
 

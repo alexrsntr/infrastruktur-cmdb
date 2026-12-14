@@ -19,6 +19,7 @@ import {
   RadarChartOutlined,
   SafetyCertificateOutlined,
   FileProtectOutlined,
+  CloudServerOutlined,
 } from '@ant-design/icons';
 import { firstName, ROLE_META } from '../../../shared/model';
 import { useSession } from '../lib/session';
@@ -43,6 +44,7 @@ const NAV: NavItem[] = [
   // Racks have no entry of their own: they are reached through the plant (and its buildings)
   { key: 'sites', label: 'Plants', icon: <EnvironmentOutlined />, to: '/plants', match: (p) => /^\/(plants|buildings|map|plans|datacenters|racks)/.test(p) },
   { key: 'devices', label: 'Devices', icon: <AppstoreOutlined />, to: '/inventory', match: (p) => /^\/(inventory|assets)/.test(p) },
+  { key: 'vms', label: 'VMs', icon: <CloudServerOutlined />, to: '/vms', match: (p) => p.startsWith('/vms') },
   { key: 'apps', label: 'Applications', icon: <BlockOutlined />, to: '/applications', match: (p) => p.startsWith('/applications') },
   { key: 'certs', label: 'Certificates', icon: <FileProtectOutlined />, to: '/certificates', match: (p) => p.startsWith('/certificates') },
   { key: 'activities', label: 'Activities', icon: <ScheduleOutlined />, to: '/activities', match: (p) => p.startsWith('/activities') },

@@ -21,6 +21,8 @@ import { AssetPage } from './pages/AssetPage';
 import { ApplicationPage, ApplicationsPage } from './pages/ApplicationsPage';
 import { CertificatesPage } from './pages/CertificatesPage';
 import { DiscoveryPage } from './pages/DiscoveryPage';
+import { VirtualMachinesPage } from './pages/VirtualMachinesPage';
+import { VmSourcesPage } from './pages/VmSourcesPage';
 import { LabelsPage } from './pages/LabelsPage';
 import { DataQualityPage } from './pages/DataQualityPage';
 import { ActivitiesPage } from './pages/ActivitiesPage';
@@ -114,6 +116,8 @@ export function Root() {
             <Route path="certificates" element={<CertificatesPage />} />
             <Route path="data" element={<DataExchangePage />} />
             <Route path="discovery" element={<DiscoveryPage />} />
+            <Route path="vms" element={<VirtualMachinesPage />} />
+            <Route path="vms/sources" element={<VmSourcesPage />} />
             <Route path="data-quality" element={<DataQualityPage />} />
             <Route path="admin/users" element={<UsersPage />} />
             <Route path="admin/audit" element={<AuditPage />} />

@@ -1,0 +1,152 @@
+# VM inventory
+
+One entry per virtual machine – merged by name from the tools that already know your VMs:
+
+| Source | What it adds |
+| --- | --- |
+| **Active Directory** (LDAPS, one source per domain) | computer object, OU, operating system, last logon |
+| **Azure Arc & Azure VMs** (Azure Resource Graph) | Arc-enabled servers (status, hardware → platform, cores, RAM, IP) and native Azure VMs (size, power state, IP) |
+| **Patch management** (ManageEngine Endpoint Central / Patch Manager Plus, cloud or on-premises) | agent, last contact, missing patches |
+| **Backup** (Rubrik Security Cloud) | protected VMs per platform, SLA domain, newest snapshot |
+| **Push API** | anything else – your own script reports VMs with an API token |
+
+The hypervisors (VMware, Hyper-V, HPE VM Essentials) are **not** queried one by one: the platform is derived
+from the Arc hardware information (e.g. `VMware, Inc.` → VMware vSphere) and from the backup object type.
+
+Menu **VMs** shows the list with one chip per source (green found · orange outdated / offline · red missing ·
+dashed not expected), the gaps and filters. A VM's device page shows what every source reports and where they
+disagree. **VMs → Sources & review** is where administrators connect the sources and where editors decide
+the cases that are not clear.
+
+## How findings are merged
+
+1. **Name**: domain and letter case are ignored (`mucvmsql02.corp.example.com` = `MUCVMSQL02`).
+   Names with an addition (`MUCVMERP01 (old)`, `MUCVMERP01_restore`) are never merged automatically.
+2. Order: a link made by hand stays → the same Azure resource id → exactly one VM with this name →
+   (not a VM) exactly one other device with this name → create a new VM → otherwise **To review**.
+3. **New VMs are created** when the name matches the **VM name pattern** (default `^[A-Z0-9]{3}VM`:
+   three-letter location code, then `VM`, e.g. `DETVMIT2`) or the source knows it is virtual (Arc hardware,
+   backup VM object, Azure VM). Every source counts – Active Directory as well. Switch it off per source if needed.
+4. **Plant** = the first three letters of the name compared with the plant codes. Unknown codes go to review.
+5. The CMDB keeps its values: sources only fill **empty** fields (FQDN, OS, IP, platform, vCPU, RAM) and
+   move "last seen" forward. Differences are shown, never written.
+6. A VM a source no longer reports is marked "no longer reported since …" – nothing is ever deleted or retired.
+7. Never merged automatically (→ review): the same name in two AD domains, several VMs with the name, a name that
+   belongs to a physical device, an unknown location code, names with an addition.
+
+Rules (name pattern, plant code letters, "outdated after" days, backup age, platform rules) are under
+**VMs → Sources & review → Rules**.
+
+**Exceptions** per VM (device fields): *Backup enabled = No*, *Excluded from patch management*,
+*Not in Azure Arc on purpose* – the VM then no longer shows that gap.
+
+## Setting up the sources
+
+Every source has **Check connection**: DNS → TCP → TLS certificate → sign-in → test query → data fields, each
+with a hint what to do when it fails. Nothing is stored by the check.
+
+### Active Directory
+
+* A normal domain user is enough (read access to computer objects), e.g. `svc-cmdb-read`.
+* URL `ldaps://<domain controller>:636`, search base `DC=corp,DC=example,DC=com`, one source per domain.
+* The web app must reach the domain controller on **636/TCP** and resolve its name
+  (in Azure: VNet DNS servers that resolve the on-premises zone, firewall / NSG rule from the integration subnet).
+* Domain controller certificate from an internal CA → paste the CA certificate (PEM) into the source.
+
+### Azure Arc & Azure VMs
+
+Recommended: the **managed identity** of the web app – no password.
+
+```bash
+# system-assigned identity of the web app
+az webapp identity assign -g <resource-group> -n <web-app>
+# read access to everything below a management group (or repeat per subscription with --scope /subscriptions/<id>)
+az role assignment create --assignee <principalId> --role Reader \
+  --scope /providers/Microsoft.Management/managementGroups/<management-group-id>
+```
+
+* Outbound HTTPS to `management.azure.com` (the managed identity token comes from the App Service itself).
+* Local tests (outside Azure): an app registration with client secret and the same Reader role;
+  outbound to `login.microsoftonline.com` as well.
+* Empty subscription list = every subscription the identity can read.
+
+### Patch management (ManageEngine)
+
+**Cloud (Zoho):**
+
+1. Zoho API console of your data centre (e.g. `https://api-console.zoho.eu`) → *Self Client* → client ID and secret.
+2. *Generate code* with the read scopes – Endpoint Central: `DesktopCentralCloud.Common.READ,DesktopCentralCloud.PatchMgmt.READ`,
+   Patch Manager Plus: `PatchManagerPlusCloud.Common.READ,PatchManagerPlusCloud.PatchMgmt.READ`.
+3. Exchange the code once for a refresh token:
+   `curl -X POST "https://accounts.zoho.eu/oauth/v2/token?grant_type=authorization_code&client_id=…&client_secret=…&code=…"`
+4. Source: server URL = the address of your console (e.g. `https://endpointcentral.manageengine.eu`),
+   accounts URL of the same data centre (`https://accounts.zoho.eu`), client ID, secret, refresh token.
+
+**On-premises:** *Admin → Integrations → API Explorer → Authentication* → API token of a technician with read rights;
+URL `https://<server>:8383`; outbound 8383/TCP from the web app; CA certificate if the server uses an internal CA.
+
+Field names differ between products and builds: everything that cannot be read becomes a **warning of the run**
+(VMs → Sources & review → Runs), the VMs are merged anyway. *Raw data* on the device page shows the exact record.
+
+### Backup (Rubrik Security Cloud)
+
+1. RSC → *Settings → Users → Service accounts* → new service account with a **read-only** role
+   (view inventory / protected objects).
+2. Source: URL `https://<organisation>.my.rubrik.com`, client ID and client secret of the service account.
+3. Outbound HTTPS to the RSC address.
+
+Object types that the schema of your RSC version does not know are skipped with a warning; if SLA / snapshot fields
+are not available, only names are read.
+
+### Push API
+
+Create a source of kind *Push API* and an API token with role *Editor*, then send the complete list:
+
+```bash
+curl -X PUT -H "Authorization: Bearer cmdb_…" -H "Content-Type: application/json" \
+  https://cmdb.example.com/api/vm-sources/<source id>/observations \
+  -d '{"items":[{"name":"MUCVMSQL02","os":"Windows Server 2022","platform":"Hyper-V","vcpu":4,"ram_gb":16}],"complete":true}'
+```
+
+`complete: true` marks VMs missing from the list as "no longer reported". Fields: `key`, `name`, `fqdn`, `os`,
+`ip`, `platform`, `virtual`, `vcpu`, `ram_gb`, `power` (`on`/`off`), `health` (`ok`/`warn`/`bad`), `health_note`,
+`last_activity`, `url`, `facts` (`[["Label","Value"], …]`).
+
+## Network (Azure with private endpoints)
+
+| Destination | Port | For |
+| --- | --- | --- |
+| `management.azure.com` | 443 | Azure Arc & Azure VMs |
+| `login.microsoftonline.com` | 443 | only with app registration (local test) |
+| domain controllers | 636 | Active Directory |
+| ManageEngine server (on-premises) | 8383 | patch management |
+| `*.manageengine.eu` / `accounts.zoho.eu` (your data centre) | 443 | patch management cloud |
+| `<organisation>.my.rubrik.com` | 443 | backup |
+
+Behind an HTTP proxy (e.g. local test in the company network): start Node.js with `NODE_USE_ENV_PROXY=1` and
+`HTTPS_PROXY=…`.
+
+## Troubleshooting
+
+| Message / step | Cause | Fix |
+| --- | --- | --- |
+| DNS: *cannot be resolved* | name unknown in this network | check the name; Azure: VNet DNS must resolve on-premises names |
+| TCP: *refuses the connection* | wrong port, service down | port 636 / 8383 / 443, service running? |
+| TCP: *no answer* | firewall / NSG / missing VPN route | allow the integration subnet → destination |
+| TLS: *not trusted* | internal CA or TLS inspection | paste the CA certificate (PEM) into the source |
+| AD sign-in: *Bind DN or password* | wrong account (LDAP 49 / 52e) | full DN or `user@domain`, password |
+| Azure: *No managed identity* | identity off, or running outside Azure | turn on the identity; locally use an app registration |
+| Azure: *no permission* (403) | Reader missing | role assignment (see above) |
+| Azure Arc: *no Arc-enabled servers visible* | Reader missing on the Arc subscriptions | role assignment on the right scope |
+| Zoho: *invalid_code* | refresh token invalid / wrong data centre | create a new refresh token, `.eu` vs `.com` |
+| ManageEngine 401 / 403 | token or scopes | READ scopes / API permission of the user |
+| ManageEngine 404 | wrong URL | console address, API 1.4 |
+| Rubrik sign-in failed | secret rotated / account deleted | new secret |
+| Warning *field … missing* | product / build uses other field names | check *Raw data*, the VMs are merged anyway |
+
+Runs, warnings and errors: **VMs → Sources & review → Runs**. Every run and every decision is in the audit log.
+
+## Data and rollback
+
+Tables `vm_source`, `vm_run`, `vm_observation` (migration `027_vm_inventory`). Older versions ignore them, so
+going back to an earlier image is safe; VMs that were created stay normal devices.

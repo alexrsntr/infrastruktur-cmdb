@@ -101,7 +101,7 @@ export function networkHint(err: unknown): string | null {
   if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || /timed? ?out|No answer/i.test(msg)) return 'No answer – a firewall / NSG blocks the connection or the route through VPN / ExpressRoute is missing';
   if (code === 'ECONNRESET') return 'The connection was closed by the other side – often a TLS or firewall inspection problem';
   if (['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'DEPTH_ZERO_SELF_SIGNED_CERT'].includes(code))
-    return 'The certificate was issued by an internal CA – paste the CA certificate (PEM) into the source settings';
+    return 'The certificate is not publicly trusted: issued by an internal CA, or a firewall / proxy inspects TLS – paste that CA certificate (PEM) into the source settings';
   if (code === 'CERT_HAS_EXPIRED') return 'The server certificate has expired';
   if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return 'The certificate does not match the host name – use the name that is in the certificate';
   return null;
