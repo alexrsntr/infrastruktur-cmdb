@@ -27,6 +27,7 @@ import { rackFloorPositionMigration } from './migrations/024_rack_floor_position
 import { applicationLicenseMigration } from './migrations/025_application_license';
 import { plantReferenceSyncMigration } from './migrations/026_plant_reference_sync';
 import { vmInventoryMigration } from './migrations/027_vm_inventory';
+import { backupApplianceMigration } from './migrations/028_backup_appliance';
 
 export interface Migration {
   id: string;
@@ -244,4 +245,5 @@ export const migrations: Migration[] = [
   applicationLicenseMigration,
   plantReferenceSyncMigration,
   vmInventoryMigration,
+  backupApplianceMigration,
 ];

@@ -109,6 +109,9 @@ describe('helpers', () => {
     expect(guessType('HPE', 'HP J9772A 2530-48G-PoEP Switch, revision YA.16.10', null)).toBe('switch');
     expect(guessType('APC', 'APC Web/SNMP Management Card (MB:v4.1.0 PF:v6.8.2)', 'Smart-UPS 3000')).toBe('ups');
     expect(guessType('Fortinet', 'FortiGate-100F v7.4.4', null)).toBe('firewall');
+    expect(guessType(null, 'Linux rubrik-node-1 5.15.0 x86_64', 'Rubrik r6410')).toBe('backup_appliance');
+    expect(guessType('HPE', 'HPE StoreOnce 5260 System', null)).toBe('backup_appliance');
+    expect(guessType(null, 'Data Domain OS 7.13.0.10', 'DD6400')).toBe('backup_appliance');
   });
 
   it('reads Active Directory values', () => {

@@ -24,6 +24,7 @@ function suggest(type: AssetType): { relation: RelationType; targetType?: AssetT
       return { relation: 'runs_on', targetType: 'server' };
     case 'server':
     case 'storage':
+    case 'backup_appliance':
     case 'pdu':
       return { relation: 'powered_by', targetType: 'ups' };
     case 'switch':

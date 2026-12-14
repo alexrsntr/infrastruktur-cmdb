@@ -86,8 +86,8 @@ Device fields (`POST`/`PUT`):
 }
 ```
 
-Types: `switch`, `router`, `firewall`, `access_point`, `wlan_controller`, `server`, `storage`, `vm`, `ups`,
-`pdu`, `ot_device`, `printer`, `camera`, `other`. The allowed `attributes` per type are in
+Types: `switch`, `router`, `firewall`, `access_point`, `wlan_controller`, `server`, `storage`, `backup_appliance`, `vm`, `ups`,
+`pdu`, `ot_device`, `printer`, `camera`, `cabling`, `other`. The allowed `attributes` per type are in
 `shared/model.ts` (`ASSET_TYPES`) plus the fields an administrator added (`GET /api/asset-types`); unknown
 attributes are dropped.
 
