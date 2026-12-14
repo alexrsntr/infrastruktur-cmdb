@@ -322,6 +322,10 @@ export const ASSET_TYPES = {
       { key: 'environment', label: 'Environment', type: 'select', options: ['Production', 'Test', 'Development', 'Disaster recovery'] },
       { key: 'application', label: 'Application / service', type: 'text' },
       { key: 'backup', label: 'Backup enabled', type: 'boolean' },
+      // VM inventory (filled from Azure Arc / backup, can be overridden)
+      { key: 'platform', label: 'Platform', type: 'select', options: ['VMware vSphere', 'Hyper-V', 'HPE VM Essentials', 'Azure', 'Google Cloud', 'Other'] },
+      { key: 'arc_exempt', label: 'Not in Azure Arc on purpose', type: 'boolean' },
+      { key: 'patch_exempt', label: 'Excluded from patch management', type: 'boolean' },
     ],
   },
   ups: {

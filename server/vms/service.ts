@@ -1,0 +1,187 @@
+import type { Pool } from 'pg';
+import type { Config } from '../config';
+import { withTransaction } from '../db/pool';
+import { audit } from '../lib/audit';
+import { log } from '../lib/log';
+import { decryptSecret } from '../lib/secrets';
+import type {
+  AdVmConfig,
+  AzureVmConfig,
+  ManageEngineVmConfig,
+  RubrikVmConfig,
+  VmFinding,
+  VmRun,
+  VmSettings,
+  VmSourceKind,
+  VmSourceSecrets,
+} from '../../shared/vms';
+import { collectAdVms } from './connectors/ad';
+import { collectAzureVms } from './connectors/azure';
+import { collectManageEngineVms } from './connectors/manageengine';
+import { collectRubrikVms } from './connectors/rubrik';
+import type { CollectResult, VmDeps } from './connectors/types';
+import { networkHint, VmSourceError } from './http';
+import { MergeContext, mergeFindings, type MergeStats } from './merge';
+import { loadVmSettings } from './settings';
+
+export type { VmDeps };
+
+export interface VmSourceRow {
+  id: string;
+  name: string;
+  kind: VmSourceKind;
+  enabled: boolean;
+  auto_create: boolean;
+  schedule_hours: number;
+  config: Record<string, unknown>;
+  secrets_enc: string | null;
+}
+
+export function vmSecretsOf(config: Config, enc: string | null): VmSourceSecrets {
+  if (!enc) return {};
+  const plain = decryptSecret(config, enc);
+  if (!plain) throw new VmSourceError('The stored credentials cannot be decrypted (SETTINGS_ENCRYPTION_KEY changed?) – enter them again', 'auth');
+  return JSON.parse(plain) as VmSourceSecrets;
+}
+
+/** Asks the source. probe = only the first page ("Check connection"). */
+export async function collectFindings(source: Pick<VmSourceRow, 'kind' | 'config'>, settings: VmSettings, secrets: VmSourceSecrets, deps: VmDeps, probe = false): Promise<CollectResult> {
+  const opts = { settings, secrets, deps, probe };
+  switch (source.kind) {
+    case 'ad':
+      return collectAdVms(source.config as unknown as AdVmConfig, opts);
+    case 'azure':
+      return collectAzureVms(source.config as unknown as AzureVmConfig, opts);
+    case 'manageengine':
+      return collectManageEngineVms(source.config as unknown as ManageEngineVmConfig, opts);
+    case 'rubrik':
+      return collectRubrikVms(source.config as unknown as RubrikVmConfig, opts);
+    case 'push':
+      throw new VmSourceError('Push sources receive their data through the API (PUT /api/vm-sources/:id/observations)', 'query');
+  }
+}
+
+/** Error text with hint, for the run and the source status */
+export function describeError(err: unknown): string {
+  const e = err as Error & { hint?: string | null };
+  const hint = e instanceof VmSourceError ? e.hint : networkHint(err);
+  return `${e?.message ?? String(err)}${hint ? `\nHint: ${hint}` : ''}`.slice(0, 2000);
+}
+
+const RUN_COLUMNS = 'id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, missing, warnings, error';
+
+async function finishRun(pool: Pool, source: VmSourceRow, runId: string, trigger: string, stats: MergeStats, warnings: string[], error: string | null): Promise<VmRun> {
+  const status = error ? 'error' : 'ok';
+  const { rows } = await pool.query<VmRun>(
+    `UPDATE vm_run SET status = $2, finished_at = now(), found = $3, created = $4, linked = $5, review = $6, skipped = $7, missing = $8, warnings = $9, error = $10
+     WHERE id = $1 RETURNING ${RUN_COLUMNS}`,
+    [runId, status, stats.found, stats.created, stats.linked, stats.review, stats.skipped, stats.missing, warnings.slice(0, 50).map((w) => w.slice(0, 500)), error],
+  );
+  const summary = error
+    ? `Failed: ${error.split('\n')[0]}`
+    : `${stats.found} found · ${stats.created} created · ${stats.linked} linked · ${stats.review} to review${warnings.length ? ` · ${warnings.length} warning(s)` : ''}`;
+  await pool.query('UPDATE vm_source SET last_run_at = now(), last_status = $2 WHERE id = $1', [source.id, summary.slice(0, 500)]);
+  await audit(pool, null, { action: 'run', entityType: 'vm_inventory', entityId: source.id, entityLabel: source.name, changes: { trigger, status, ...stats, warnings: warnings.length, error } });
+  return rows[0];
+}
+
+async function loadSource(pool: Pool, sourceId: string): Promise<VmSourceRow> {
+  const { rows } = await pool.query<VmSourceRow>('SELECT id, name, kind, enabled, auto_create, schedule_hours, config, secrets_enc FROM vm_source WHERE id = $1', [sourceId]);
+  if (!rows[0]) throw new Error('VM source not found');
+  return rows[0];
+}
+
+/** Stores and merges findings in one transaction */
+async function merge(pool: Pool, source: VmSourceRow, findings: VmFinding[], complete: boolean): Promise<MergeStats> {
+  return withTransaction(pool, async (db) => {
+    const settings = await loadVmSettings(db);
+    const ctx = new MergeContext(db, settings, source.name);
+    await ctx.load();
+    return mergeFindings(ctx, source.id, source.auto_create, findings, complete);
+  });
+}
+
+/** Runs one source: ask it, store what it reports, merge onto the VMs. */
+export async function runVmSource(pool: Pool, config: Config, sourceId: string, trigger: 'manual' | 'schedule', deps: VmDeps = {}): Promise<VmRun> {
+  const source = await loadSource(pool, sourceId);
+  const { rows: runs } = await pool.query<{ id: string }>('INSERT INTO vm_run (source_id, trigger) VALUES ($1, $2) RETURNING id', [sourceId, trigger]);
+  let stats: MergeStats = { found: 0, created: 0, linked: 0, review: 0, skipped: 0, missing: 0 };
+  let warnings: string[] = [];
+  let error: string | null = null;
+  try {
+    const settings = await loadVmSettings(pool);
+    const result = await collectFindings(source, settings, vmSecretsOf(config, source.secrets_enc), deps);
+    warnings = result.warnings;
+    stats = await merge(pool, source, result.found, true);
+  } catch (err) {
+    error = describeError(err);
+    log.warn('vm inventory: run failed', { source: source.name, error: error.split('\n')[0] });
+  }
+  return finishRun(pool, source, runs[0].id, trigger, stats, warnings, error);
+}
+
+/** Push API: findings delivered by a script. complete = the list is everything this source knows. */
+export async function ingestFindings(pool: Pool, sourceId: string, findings: VmFinding[], complete: boolean): Promise<VmRun> {
+  const source = await loadSource(pool, sourceId);
+  const { rows: runs } = await pool.query<{ id: string }>(`INSERT INTO vm_run (source_id, trigger) VALUES ($1, 'push') RETURNING id`, [sourceId]);
+  let stats: MergeStats = { found: 0, created: 0, linked: 0, review: 0, skipped: 0, missing: 0 };
+  let error: string | null = null;
+  try {
+    stats = await merge(pool, source, findings, complete);
+  } catch (err) {
+    error = describeError(err);
+  }
+  return finishRun(pool, source, runs[0].id, 'push', stats, [], error);
+}
+
+// ---------------------------------------------------------------------------- schedule
+
+const LOCK_ID = 727_007;
+
+/** Runs every enabled source whose interval has passed. Only one instance does this at a time. */
+export async function runDueVmSources(pool: Pool, config: Config, deps: VmDeps = {}): Promise<number> {
+  const lock = await pool.connect();
+  try {
+    const { rows } = await lock.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_ID]);
+    if (!rows[0].ok) return 0;
+    try {
+      await pool.query(`UPDATE vm_run SET status = 'error', finished_at = now(), error = 'Interrupted (restart)' WHERE status = 'running' AND started_at < now() - interval '3 hours'`);
+      const { rows: due } = await pool.query<{ id: string }>(
+        `SELECT s.id FROM vm_source s
+         WHERE s.enabled AND s.kind <> 'push' AND s.schedule_hours > 0
+           AND (s.last_run_at IS NULL OR s.last_run_at + make_interval(hours => s.schedule_hours) <= now())
+           AND NOT EXISTS (SELECT 1 FROM vm_run r WHERE r.source_id = s.id AND r.status = 'running' AND r.started_at > now() - interval '3 hours')
+         ORDER BY s.last_run_at NULLS FIRST`,
+      );
+      for (const s of due) await runVmSource(pool, config, s.id, 'schedule', deps);
+      return due.length;
+    } finally {
+      await lock.query('SELECT pg_advisory_unlock($1)', [LOCK_ID]).catch(() => undefined);
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+export function startVmScheduler(pool: Pool, config: Config, deps: VmDeps = {}): () => void {
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runDueVmSources(pool, config, deps);
+    } catch (err) {
+      log.error('vm inventory: scheduler failed', { error: (err as Error).message });
+    } finally {
+      running = false;
+    }
+  };
+  const first = setTimeout(tick, 90_000);
+  const timer = setInterval(tick, 5 * 60_000);
+  first.unref();
+  timer.unref();
+  return () => {
+    clearTimeout(first);
+    clearInterval(timer);
+  };
+}

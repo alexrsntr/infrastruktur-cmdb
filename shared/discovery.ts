@@ -113,6 +113,8 @@ export interface DiscoveredData {
   neighbors?: DiscoveredNeighbor[];
   /** AD: last logon (ISO) */
   last_logon?: string | null;
+  /** AD: distinguished name of the computer object */
+  dn?: string | null;
 }
 
 export const DISCOVERY_STATES = ['new', 'linked', 'ignored'] as const;

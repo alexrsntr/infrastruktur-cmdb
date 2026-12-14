@@ -1,0 +1,393 @@
+// VM inventory: virtual machines merged by name from central sources (Active Directory, Azure Arc / Azure,
+// patch management, backup). Shared by API and web client.
+
+import type { AssetStatus } from './model';
+
+// ---------------------------------------------------------------------------- sources
+
+export const VM_SOURCE_KINDS = ['ad', 'azure', 'manageengine', 'rubrik', 'push'] as const;
+export type VmSourceKind = (typeof VM_SOURCE_KINDS)[number];
+
+export const VM_SOURCE_KIND_META: Record<VmSourceKind, { label: string; description: string }> = {
+  ad: { label: 'Active Directory', description: 'Computer objects of one domain over LDAPS (one source per domain)' },
+  azure: { label: 'Azure Arc & Azure VMs', description: 'Arc-enabled servers and Azure virtual machines of all subscriptions, through Azure Resource Graph' },
+  manageengine: { label: 'Patch management (ManageEngine)', description: 'Computers with agent and patch status from Endpoint Central or Patch Manager Plus (cloud or on-premises)' },
+  rubrik: { label: 'Backup (Rubrik Security Cloud)', description: 'Protected virtual machines (vSphere, Hyper-V, Azure, GCP, Nutanix) with SLA domain and last snapshot' },
+  push: { label: 'Push API', description: 'Your own scripts report VMs with an API token (for anything the central tools do not know)' },
+};
+
+export interface AdVmConfig {
+  /** ldaps://dc01.example.local:636 */
+  url: string;
+  baseDn: string;
+  bindDn: string;
+  /** Only computers with a server operating system */
+  serversOnly: boolean;
+  /** PEM of an internal CA that signed the domain controller certificate */
+  caPem?: string;
+}
+
+export interface AzureVmConfig {
+  /** managed_identity: the App Service's identity (no secret); client_secret: app registration (e.g. for local tests) */
+  auth: 'managed_identity' | 'client_secret';
+  tenantId?: string;
+  clientId?: string;
+  /** user-assigned managed identity (empty = system-assigned) */
+  managedIdentityClientId?: string;
+  /** empty = every subscription the identity can read */
+  subscriptions?: string[];
+  includeArc: boolean;
+  includeAzureVms: boolean;
+}
+
+export interface ManageEngineVmConfig {
+  variant: 'cloud' | 'onprem';
+  product: 'endpoint_central' | 'patch_manager_plus';
+  /** cloud: https://endpointcentral.manageengine.eu (or .com …); on-premises: https://server:8383 */
+  baseUrl: string;
+  /** cloud only: https://accounts.zoho.eu (or .com …) */
+  accountsUrl?: string;
+  /** cloud only: client ID of the Zoho "Self Client" */
+  clientId?: string;
+  /** read the patch status as well (missing patches) */
+  patchStatus: boolean;
+  caPem?: string;
+}
+
+export interface RubrikVmConfig {
+  /** https://<organisation>.my.rubrik.com */
+  url: string;
+  /** client ID of the service account (the secret is stored encrypted) */
+  clientId?: string;
+  objectTypes: RubrikObjectType[];
+}
+
+export const RUBRIK_OBJECT_TYPES = ['vsphere', 'hyperv', 'azure', 'gcp', 'nutanix'] as const;
+export type RubrikObjectType = (typeof RUBRIK_OBJECT_TYPES)[number];
+export const RUBRIK_OBJECT_TYPE_META: Record<RubrikObjectType, { label: string; platform: VmPlatform }> = {
+  vsphere: { label: 'VMware vSphere VMs', platform: 'VMware vSphere' },
+  hyperv: { label: 'Hyper-V VMs', platform: 'Hyper-V' },
+  azure: { label: 'Azure VMs', platform: 'Azure' },
+  gcp: { label: 'GCP instances', platform: 'Google Cloud' },
+  nutanix: { label: 'Nutanix AHV VMs', platform: 'Other' },
+};
+
+export interface PushVmConfig {
+  /** which chip the reported VMs count for */
+  category: VmCategory;
+}
+
+export type VmSourceConfig = AdVmConfig | AzureVmConfig | ManageEngineVmConfig | RubrikVmConfig | PushVmConfig;
+
+/** Stored encrypted; the API only says which values are set */
+export interface VmSourceSecrets {
+  bindPassword?: string;
+  clientSecret?: string;
+  /** ManageEngine cloud (Zoho OAuth) */
+  refreshToken?: string;
+  /** ManageEngine on-premises */
+  apiToken?: string;
+}
+export const VM_SECRET_KEYS = ['bindPassword', 'clientSecret', 'refreshToken', 'apiToken'] as const;
+
+export interface VmSource {
+  id: string;
+  name: string;
+  kind: VmSourceKind;
+  enabled: boolean;
+  auto_create: boolean;
+  schedule_hours: number;
+  config: VmSourceConfig;
+  secrets_set: (keyof VmSourceSecrets)[];
+  last_run_at: string | null;
+  last_status: string | null;
+  created_at: string;
+  observations: number;
+  vms: number;
+  review: number;
+  last_run: VmRun | null;
+}
+
+export interface VmRun {
+  id: string;
+  source_id: string;
+  source_name?: string;
+  trigger: 'manual' | 'schedule' | 'push';
+  status: 'running' | 'ok' | 'error';
+  started_at: string;
+  finished_at: string | null;
+  found: number;
+  created: number;
+  linked: number;
+  review: number;
+  skipped: number;
+  missing: number;
+  warnings: string[];
+  error: string | null;
+}
+
+// ---------------------------------------------------------------------------- observations
+
+export const VM_CATEGORIES = ['ad', 'arc', 'azure', 'patch', 'backup', 'other'] as const;
+export type VmCategory = (typeof VM_CATEGORIES)[number];
+
+export const VM_CATEGORY_META: Record<VmCategory, { label: string; tool: string; color: string }> = {
+  ad: { label: 'AD', tool: 'Active Directory', color: '#5b5fc7' },
+  arc: { label: 'Arc', tool: 'Azure Arc', color: '#0f6cbd' },
+  azure: { label: 'Azure', tool: 'Azure VM', color: '#0078d4' },
+  patch: { label: 'Patch', tool: 'Patch management', color: '#d46b08' },
+  backup: { label: 'Backup', tool: 'Backup', color: '#13a8a8' },
+  other: { label: 'Other', tool: 'Other source', color: '#8c99a6' },
+};
+
+export const VM_PLATFORMS = ['VMware vSphere', 'Hyper-V', 'HPE VM Essentials', 'Azure', 'Google Cloud', 'Other'] as const;
+export type VmPlatform = (typeof VM_PLATFORMS)[number];
+
+export type VmHealth = 'ok' | 'warn' | 'bad';
+
+/** What a source reports about one machine (normalised by the connector) */
+export interface VmObservationData {
+  fqdn?: string | null;
+  os?: string | null;
+  ip?: string | null;
+  platform?: VmPlatform | null;
+  /** true: certainly virtual (VM object, virtual hardware); false: certainly physical; null: unknown */
+  virtual?: boolean | null;
+  vcpu?: number | null;
+  ram_gb?: number | null;
+  /** Azure resource id, vSphere UUID … – identical across sources when present */
+  cloud_id?: string | null;
+  power?: 'on' | 'off' | null;
+  health?: VmHealth;
+  health_note?: string | null;
+  /** key facts for the detail card */
+  facts?: [string, string][];
+  /** link into the tool */
+  url?: string | null;
+  /** last sign of life reported by the source (ISO) */
+  last_activity?: string | null;
+  /** backup of a deleted VM */
+  relic?: boolean;
+}
+
+/** One finding of a connector */
+export interface VmFinding extends VmObservationData {
+  key: string;
+  name: string;
+  category: VmCategory;
+  /** original record (admin view "raw data") */
+  raw?: unknown;
+}
+
+export const VM_OBSERVATION_STATES = ['linked', 'review', 'ignored', 'skipped'] as const;
+export type VmObservationState = (typeof VM_OBSERVATION_STATES)[number];
+
+export const VM_REVIEW_REASONS = {
+  ambiguous: 'Several VMs have this name',
+  domain_mismatch: 'Same name, but another domain',
+  physical_match: 'The name belongs to a device that is not a VM',
+  unknown_plant: 'Unknown location code – no plant with this code',
+  name_differs: 'The name has an addition (e.g. “(old)”)',
+  new_vm: 'New VM – automatic creation is off for this source',
+  unlinked: 'Unlinked by hand',
+} as const;
+export type VmReviewReason = keyof typeof VM_REVIEW_REASONS;
+
+export interface VmObservation {
+  id: string;
+  source_id: string;
+  source_name: string;
+  source_kind: VmSourceKind;
+  key: string;
+  name: string;
+  name_key: string;
+  category: VmCategory;
+  plant_id: string | null;
+  plant_code: string | null;
+  data: VmObservationData;
+  state: VmObservationState;
+  asset_id: string | null;
+  asset_name: string | null;
+  matched_by: string | null;
+  review_reason: VmReviewReason | null;
+  review_asset_id: string | null;
+  review_asset_name: string | null;
+  review_asset_type: string | null;
+  first_seen: string;
+  last_seen: string;
+  missing_since: string | null;
+}
+
+// ---------------------------------------------------------------------------- list
+
+export const VM_CHIP_SLOTS = ['ad', 'cloud', 'patch', 'backup'] as const;
+export type VmChipSlot = (typeof VM_CHIP_SLOTS)[number];
+/** ok: found · warn: found but outdated/offline · missing: expected but not found · na: not expected */
+export type VmChipState = 'ok' | 'warn' | 'missing' | 'na';
+
+export interface VmChip {
+  category: VmCategory;
+  state: VmChipState;
+  note: string | null;
+}
+
+export const VM_GAPS = {
+  arc_missing: { label: 'Not in Azure Arc', severity: 'warn' },
+  arc_warn: { label: 'Arc offline', severity: 'warn' },
+  azure_missing: { label: 'Azure VM not found', severity: 'warn' },
+  ad_missing: { label: 'Not in AD', severity: 'warn' },
+  ad_warn: { label: 'AD logon outdated', severity: 'warn' },
+  patch_missing: { label: 'No patch agent', severity: 'warn' },
+  patch_warn: { label: 'Patch agent silent', severity: 'warn' },
+  backup_missing: { label: 'Not in backup', severity: 'bad' },
+  backup_warn: { label: 'Backup outdated', severity: 'warn' },
+  gone: { label: 'Gone? Stale only', severity: 'idle' },
+} as const;
+export type VmGap = keyof typeof VM_GAPS;
+
+export interface VmListItem {
+  id: string;
+  name: string;
+  fqdn: string | null;
+  os: string | null;
+  status: AssetStatus;
+  plant_id: string | null;
+  plant_code: string | null;
+  platform: string | null;
+  last_seen_at: string | null;
+  power: 'on' | 'off' | null;
+  chips: Record<VmChipSlot, VmChip>;
+  gaps: VmGap[];
+  sources: number;
+}
+
+export interface VmListResponse {
+  items: VmListItem[];
+  total: number;
+  counts: Partial<Record<VmGap, number>> & { all: number; review: number };
+  /** categories with at least one enabled source – chips of others are "not expected" */
+  active_categories: VmCategory[];
+}
+
+// ---------------------------------------------------------------------------- settings & rules
+
+export interface VmPlatformRule {
+  /** case-insensitive text in manufacturer / model / cloud provider */
+  match: string;
+  platform: VmPlatform;
+  virtual: boolean;
+}
+
+export interface VmSettings {
+  /** regular expression for VM names (after normalisation, upper case) */
+  vmPattern: string;
+  /** the first N characters of the name are the plant code (0 = off) */
+  prefixLength: number;
+  /** AD logon / patch agent contact older than this → outdated */
+  staleDays: number;
+  /** newest backup older than this → outdated */
+  backupMaxAgeHours: number;
+  platformRules: VmPlatformRule[];
+}
+
+export const DEFAULT_VM_SETTINGS: VmSettings = {
+  vmPattern: '^[A-Z0-9]{3}VM',
+  prefixLength: 3,
+  staleDays: 45,
+  backupMaxAgeHours: 48,
+  platformRules: [
+    { match: 'VMware', platform: 'VMware vSphere', virtual: true },
+    { match: 'Virtual Machine', platform: 'Hyper-V', virtual: true },
+    { match: 'Hyper-V', platform: 'Hyper-V', virtual: true },
+    { match: 'QEMU', platform: 'HPE VM Essentials', virtual: true },
+    { match: 'KVM', platform: 'HPE VM Essentials', virtual: true },
+    { match: 'Google', platform: 'Google Cloud', virtual: true },
+    { match: 'GCP', platform: 'Google Cloud', virtual: true },
+    { match: 'Nutanix', platform: 'Other', virtual: true },
+    { match: 'Amazon EC2', platform: 'Other', virtual: true },
+    { match: 'HPE', platform: 'Other', virtual: false },
+    { match: 'Hewlett', platform: 'Other', virtual: false },
+    { match: 'Dell', platform: 'Other', virtual: false },
+    { match: 'Lenovo', platform: 'Other', virtual: false },
+    { match: 'Fujitsu', platform: 'Other', virtual: false },
+    { match: 'Cisco', platform: 'Other', virtual: false },
+    { match: 'Supermicro', platform: 'Other', virtual: false },
+  ],
+};
+
+/**
+ * "mucvmsql02.corp.example.com" → MUCVMSQL02; "MUCVMERP01 (old)" or "MUCVMERP01_restore" → MUCVMERP01 with altered = true.
+ * altered: more than the domain and the letter case was removed – such names are never merged automatically.
+ */
+export function normalizeVmName(raw: string | null | undefined): { key: string; altered: boolean } {
+  const s = (raw ?? '').trim();
+  if (!s) return { key: '', altered: false };
+  const first = s.split(/[\s(\[{]/)[0];
+  const altered = first.length !== s.length;
+  // FQDN → host name (but keep IP addresses whole)
+  const host = /^\d{1,3}(\.\d{1,3}){3}$/.test(first) ? first : first.split('.')[0];
+  // host names have no underscore: "MUCVMERP01_restore" is a copy or a display name
+  const [base, ...rest] = host.split('_');
+  return { key: base.toUpperCase().replace(/[^A-Z0-9-]/g, ''), altered: altered || rest.length > 0 };
+}
+
+/** Domain part of a FQDN in lower case (null without domain) */
+export function domainOf(fqdn: string | null | undefined): string | null {
+  const s = (fqdn ?? '').trim().toLowerCase();
+  const i = s.indexOf('.');
+  return i > 0 && !/^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s.slice(i + 1) : null;
+}
+
+export function vmPatternRegex(settings: Pick<VmSettings, 'vmPattern'>): RegExp | null {
+  try {
+    return settings.vmPattern ? new RegExp(settings.vmPattern, 'i') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A VM name (pattern) or a source that knows it is virtual */
+export function looksLikeVm(nameKey: string, virtual: boolean | null | undefined, settings: Pick<VmSettings, 'vmPattern'>): boolean {
+  if (virtual === true) return true;
+  if (virtual === false) return false;
+  const re = vmPatternRegex(settings);
+  return !!re && re.test(nameKey);
+}
+
+/** Platform from manufacturer / model / cloud provider text, by the first matching rule */
+export function platformFromHardware(texts: (string | null | undefined)[], rules: VmPlatformRule[]): { platform: VmPlatform; virtual: boolean } | null {
+  const hay = texts.filter(Boolean).join(' ').toLowerCase();
+  if (!hay) return null;
+  for (const r of rules) {
+    if (r.match && hay.includes(r.match.toLowerCase())) return { platform: r.platform, virtual: r.virtual };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------- "Check connection"
+
+export const VM_CHECK_STEPS = {
+  dns: 'Name resolution (DNS)',
+  tcp: 'Network connection (TCP)',
+  tls: 'Certificate (TLS)',
+  auth: 'Sign-in',
+  query: 'Test query',
+  fields: 'Data fields',
+} as const;
+export type VmCheckStepKey = keyof typeof VM_CHECK_STEPS;
+
+export interface VmCheckStep {
+  key: VmCheckStepKey;
+  status: 'ok' | 'warn' | 'failed' | 'skipped';
+  detail: string;
+  hint: string | null;
+}
+
+export interface VmCheckResult {
+  ok: boolean;
+  target: string | null;
+  steps: VmCheckStep[];
+  /** first names of the test query */
+  sample: string[];
+  count: number;
+}

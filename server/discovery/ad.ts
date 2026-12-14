@@ -63,6 +63,7 @@ export async function collectAd(cfg: AdConfig, secrets: DiscoverySecrets, factor
         description: first(e.description) ?? first(e.distinguishedName),
         type: 'server' as const,
         last_logon: fileTimeToIso(e.lastLogonTimestamp),
+        dn: first(e.distinguishedName),
       };
     });
     return { scanned: searchEntries.length, found: found.filter((f) => f.name) };

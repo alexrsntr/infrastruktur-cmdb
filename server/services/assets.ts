@@ -271,7 +271,7 @@ export async function canonicalTags(db: DbClient, tags: string[], exceptAssetId?
   return normalizeTags(tags, rows.map((r) => r.tag));
 }
 
-export async function insertAsset(db: DbClient, input: AssetInput, loc: ResolvedLocation, userId: string) {
+export async function insertAsset(db: DbClient, input: AssetInput, loc: ResolvedLocation, userId: string | null) {
   input = { ...input, tags: await canonicalTags(db, input.tags) };
   const values = assetValues(input, loc);
   const cols = [...ASSET_WRITE_COLUMNS, 'created_by', 'updated_by'];
