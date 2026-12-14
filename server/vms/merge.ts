@@ -322,3 +322,19 @@ export async function mergeFindings(ctx: MergeContext, sourceId: string, autoCre
 }
 
 export type { ObsRow };
+
+/** Re-checks one observation now (e.g. after "reset"), without creating a VM. */
+export async function reevaluateObservation(db: DbClient, settings: VmSettings, obsId: string): Promise<VmObservationState> {
+  const { rows } = await db.query<ObsRow & { source_name: string }>(
+    `SELECT o.id, o.source_id, o.name, o.name_key, o.category, o.plant_id, o.data, o.state, o.asset_id, o.review_reason, s.name AS source_name
+     FROM vm_observation o JOIN vm_source s ON s.id = o.source_id WHERE o.id = $1`,
+    [obsId],
+  );
+  const obs = rows[0];
+  if (!obs) return 'review';
+  const ctx = new MergeContext(db, settings, obs.source_name);
+  await ctx.load();
+  const o = await evaluate(ctx, obs, false);
+  await applyOutcome(ctx, obs, o);
+  return o.state;
+}

@@ -1,0 +1,559 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import type { Express } from 'express';
+import type { Pool } from 'pg';
+import type { Config } from '../server/config';
+import type { LdapClientLike } from '../server/discovery/ad';
+import { ouPath } from '../server/vms/connectors/ad';
+import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
+import type { HttpRequest, HttpResponse } from '../server/vms/http';
+import type { NetProbe } from '../server/vms/check';
+import { runDueVmSources } from '../server/vms/service';
+import { vmChips } from '../server/routes/vms';
+import { DEFAULT_VM_SETTINGS, looksLikeVm, normalizeVmName, platformFromHardware, type VmListResponse, type VmObservation, type VmSource } from '../shared/vms';
+import { login, setupTestApp, type Session } from './helpers';
+
+let app: Express;
+let pool: Pool;
+let config: Config;
+let admin: Session;
+let editor: Session;
+let viewer: Session;
+let operator: Session;
+const plants: Record<string, string> = {};
+
+const filetime = (daysBack: number) => String((BigInt(Date.now() - daysBack * 86_400_000) + 11_644_473_600_000n) * 10_000n);
+const iso = (daysBack: number) => new Date(Date.now() - daysBack * 86_400_000).toISOString();
+
+// ---------------------------------------------------------------------------- fake Active Directory (two domains)
+
+const adEntries: Record<string, Record<string, unknown>[]> = {
+  'DC=corp,DC=example,DC=com': [
+    { cn: 'MUCVMSQL02', dNSHostName: 'mucvmsql02.corp.example.com', operatingSystem: 'Windows Server 2019 Datacenter', objectGUID: Buffer.from('01'.repeat(16), 'hex'), lastLogonTimestamp: filetime(2), distinguishedName: 'CN=MUCVMSQL02,OU=Production,OU=MUC,OU=Servers,DC=corp,DC=example,DC=com' },
+    { cn: 'MUCVMMES01', dNSHostName: 'mucvmmes01.corp.example.com', operatingSystem: 'Windows Server 2022 Datacenter', objectGUID: Buffer.from('02'.repeat(16), 'hex'), lastLogonTimestamp: filetime(1), distinguishedName: 'CN=MUCVMMES01,OU=MUC,DC=corp,DC=example,DC=com' },
+    { cn: 'PRGVMPRT01', dNSHostName: 'prgvmprt01.corp.example.com', operatingSystem: 'Windows Server 2019 Standard', objectGUID: Buffer.from('03'.repeat(16), 'hex'), lastLogonTimestamp: filetime(200) },
+    // documented by hand before (seed), name without "VM" → linked by name
+    { cn: 'MUC-dc01', dNSHostName: 'muc-dc01.example.local', operatingSystem: 'Windows Server 2022 Standard', objectGUID: Buffer.from('04'.repeat(16), 'hex'), lastLogonTimestamp: filetime(1) },
+    // physical server documented in the CMDB → linked to the server
+    { cn: 'MUC-esx01', dNSHostName: 'muc-esx01.example.local', operatingSystem: 'Windows Server 2022 Datacenter', objectGUID: Buffer.from('05'.repeat(16), 'hex'), lastLogonTimestamp: filetime(1) },
+    // physical, unknown → skipped
+    { cn: 'MUCHVHOST09', dNSHostName: 'muchvhost09.corp.example.com', operatingSystem: 'Windows Server 2022 Datacenter', objectGUID: Buffer.from('06'.repeat(16), 'hex'), lastLogonTimestamp: filetime(1) },
+    // unknown location code → review
+    { cn: 'XQZVMAPP01', dNSHostName: 'xqzvmapp01.corp.example.com', operatingSystem: 'Windows Server 2022 Standard', objectGUID: Buffer.from('07'.repeat(16), 'hex'), lastLogonTimestamp: filetime(3) },
+  ],
+  'DC=plant,DC=example,DC=local': [
+    { cn: 'MUCVMSQL02', dNSHostName: 'mucvmsql02.plant.example.local', operatingSystem: 'Windows Server 2016 Standard', objectGUID: Buffer.from('11'.repeat(16), 'hex'), lastLogonTimestamp: filetime(5) },
+  ],
+};
+const fakeLdap = (): LdapClientLike => ({
+  bind: async (_dn, pw) => {
+    if (pw !== 'ad-pw') throw Object.assign(new Error('80090308: LdapErr: DSID-0C09044E, comment: AcceptSecurityContext error, data 52e'), { code: 49, name: 'InvalidCredentialsError' });
+  },
+  search: async (base) => ({ searchEntries: adEntries[base] ?? [] }),
+  unbind: async () => undefined,
+});
+
+// ---------------------------------------------------------------------------- fake HTTP (Azure Resource Graph, Zoho / ManageEngine, Rubrik)
+
+const calls: HttpRequest[] = [];
+const ok = (body: unknown, status = 200): HttpResponse => ({ status, headers: {}, text: JSON.stringify(body) });
+const arcMachine = (name: string, extra: Record<string, unknown> = {}, det: Record<string, unknown> = { manufacturer: 'VMware, Inc.', model: 'VMware7,1', logicalCoreCount: '4', totalPhysicalMemoryInGigabytes: '16' }) => ({
+  id: `/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-arc/providers/Microsoft.HybridCompute/machines/${name}`,
+  name,
+  location: 'westeurope',
+  resourceGroup: 'rg-arc',
+  subscriptionId: '00000000-0000-0000-0000-000000000001',
+  properties: {
+    status: 'Connected',
+    lastStatusChange: iso(10),
+    agentVersion: '1.48',
+    osSku: 'Windows Server 2022 Datacenter',
+    machineFqdn: `${name.toLowerCase()}.corp.example.com`,
+    osProfile: { computerName: name },
+    detectedProperties: det,
+    networkProfile: { networkInterfaces: [{ ipAddresses: [{ address: '169.254.1.1' }, { address: '10.10.20.31' }] }] },
+    ...extra,
+  },
+});
+const state = { zohoRefresh: 'refresh-ok', azureForbidden: false };
+
+async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
+  calls.push(req);
+  const body = req.body ? (() => { try { return JSON.parse(req.body!); } catch { return req.body; } })() : null;
+  if (req.url === RESOURCE_GRAPH_URL) {
+    if (state.azureForbidden) return ok({ error: { code: 'AuthorizationFailed', message: 'no access' } }, 403);
+    const q = String(body.query);
+    if (q.includes('hybridcompute')) {
+      if (!body.options.$skipToken)
+        return ok({
+          data: [
+            arcMachine('MUCVMSQL02'),
+            arcMachine('MUCVMMES01', { status: 'Disconnected', lastStatusChange: iso(9) }),
+            arcMachine('HAMVMFS01', {}, { manufacturer: 'Microsoft Corporation', model: 'Virtual Machine', logicalCoreCount: '2', totalPhysicalMemoryInGigabytes: '8' }),
+            arcMachine('CGNHV03', {}, { manufacturer: 'HPE', model: 'ProLiant DL380 Gen11' }),
+          ],
+          $skipToken: 'page2',
+        });
+      return ok({ data: [arcMachine('SINVMAPP03', {}, {})] });
+    }
+    if (q.includes('compute/virtualmachines'))
+      return ok({
+        data: [
+          {
+            id: '/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-erp/providers/Microsoft.Compute/virtualMachines/MUCVMAZ01',
+            name: 'MUCVMAZ01',
+            location: 'westeurope',
+            resourceGroup: 'rg-erp',
+            subscriptionId: '00000000-0000-0000-0000-000000000002',
+            properties: { osProfile: { computerName: 'MUCVMAZ01' }, hardwareProfile: { vmSize: 'Standard_D4s_v5' }, extended: { instanceView: { powerState: { code: 'PowerState/running' }, osName: 'Windows Server 2022 Datacenter Azure Edition' } } },
+          },
+        ],
+      });
+    if (q.includes('networkinterfaces')) return ok({ data: [{ vmId: '/subscriptions/00000000-0000-0000-0000-000000000002/resourcegroups/rg-erp/providers/microsoft.compute/virtualmachines/mucvmaz01', ip: '10.20.4.11', isPrimary: true }] });
+  }
+  if (req.url === 'https://accounts.zoho.eu/oauth/v2/token') {
+    const form = new URLSearchParams(req.body);
+    return form.get('refresh_token') === state.zohoRefresh && form.get('client_secret') === 'zoho-secret' ? ok({ access_token: 'zoho-access' }) : ok({ error: 'invalid_code' });
+  }
+  if (req.url.startsWith('https://me.example.eu/api/1.4/')) {
+    if (req.headers?.authorization !== 'Zoho-oauthtoken zoho-access') return ok({ status: 'error', error_code: '10002' }, 401);
+    if (req.url.includes('/som/computers'))
+      return ok({
+        message_response: {
+          computers: [
+            { resource_id: 101, resource_name: 'MUCVMSQL02', fqdn_name: 'mucvmsql02.corp.example.com', ip_address: '10.10.20.31', os_name: 'Windows Server 2019 Datacenter', agent_last_contact_time: Date.now() - 3_600_000 },
+            { resource_id: 102, resource_name: 'CGNVMMES01', os_name: 'Windows Server 2016 Standard', agent_last_contact_time: Date.now() - 60 * 86_400_000 },
+            { resource_id: 103, resource_name: 'MUCVMMES01', os_name: 'Windows Server 2022 Datacenter', agent_last_contact_time: Date.now() - 7_200_000 },
+          ],
+          total: 3,
+        },
+        status: 'success',
+      });
+    if (req.url.includes('/patch/allsystems')) return ok({ message_response: { allsystems: [{ resource_id: 101, resource_name: 'MUCVMSQL02', missing_patches: 3, critical_patch_count: 1, resource_health_status: 'Vulnerable' }] }, status: 'success' });
+  }
+  if (req.url === 'https://acme.my.rubrik.com/api/client_token') return body.client_secret === 'rsc-secret' ? ok({ access_token: 'rsc-token' }) : ok({ message: 'unauthorized' }, 401);
+  if (req.url === 'https://acme.my.rubrik.com/api/graphql') {
+    const q = String(body.query);
+    if (q.includes('vSphereVmNewConnection')) {
+      if (!body.variables.after)
+        return ok({
+          data: {
+            vSphereVmNewConnection: {
+              pageInfo: { hasNextPage: true, endCursor: 'c1' },
+              edges: [
+                { node: { id: 'v1', name: 'MUCVMMES01', isRelic: false, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(3) } } },
+                { node: { id: 'v2', name: 'MUCVMMES01 (old)', isRelic: false, effectiveSlaDomain: { name: 'Bronze' }, newestSnapshot: { date: iso(1) } } },
+              ],
+            },
+          },
+        });
+      return ok({ data: { vSphereVmNewConnection: { pageInfo: { hasNextPage: false, endCursor: null }, edges: [{ node: { id: 'v3', name: 'MUCVMOLD01', isRelic: true, effectiveSlaDomain: { name: 'Gold' }, newestSnapshot: { date: iso(90) } } }, { node: { id: 'v4', name: 'CHIVMDC02', isRelic: false, effectiveSlaDomain: { name: 'UNPROTECTED' }, newestSnapshot: null } }] } } });
+    }
+    if (q.includes('hypervVirtualMachines')) {
+      if (q.includes('isRelic')) return ok({ errors: [{ message: 'Cannot query field "isRelic" on type "HypervVirtualMachine".' }] });
+      return ok({ data: { hypervVirtualMachines: { pageInfo: { hasNextPage: false }, edges: [{ node: { id: 'h1', name: 'HAMVMFS01' } }] } } });
+    }
+    if (q.includes('azureNativeVirtualMachines')) return ok({ errors: [{ message: 'Cannot query field "azureNativeVirtualMachines" on type "Query".' }] });
+    if (q.includes('gcpNativeGceInstances')) return ok({ data: { gcpNativeGceInstances: { pageInfo: { hasNextPage: false }, edges: [] } } });
+  }
+  return ok({ error: `unexpected ${req.method ?? 'GET'} ${req.url}` }, 404);
+}
+
+const probe: NetProbe & { fail?: 'dns' | 'tcp' | 'tls' } = {
+  async dns(host) {
+    if (probe.fail === 'dns') throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
+    return ['10.0.0.10'];
+  },
+  async tcp(host, port) {
+    if (probe.fail === 'tcp') throw Object.assign(new Error(`connect ETIMEDOUT ${host}:${port}`), { code: 'ETIMEDOUT' });
+  },
+  async tls() {
+    if (probe.fail === 'tls') return { authorized: false, error: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', subject: 'dc01.corp.example.com', issuer: 'Corp Issuing CA', validTo: 'Dec 31 2027' };
+    return { authorized: true, error: null, subject: 'server', issuer: 'Public CA', validTo: 'Dec 31 2027' };
+  },
+};
+
+// ---------------------------------------------------------------------------- setup
+
+const sources: Record<string, string> = {};
+const adSource = (name: string, baseDn: string) => ({
+  name,
+  kind: 'ad',
+  config: { url: 'ldaps://dc01.corp.example.com:636', baseDn, bindDn: 'CN=svc-cmdb,OU=Service,DC=corp,DC=example,DC=com', serversOnly: true },
+  secrets: { bindPassword: 'ad-pw' },
+});
+const azureSource = { name: 'Azure', kind: 'azure', config: { auth: 'managed_identity', includeArc: true, includeAzureVms: true } };
+const meSource = { name: 'Patch management', kind: 'manageengine', config: { variant: 'cloud', product: 'endpoint_central', baseUrl: 'https://me.example.eu', accountsUrl: 'https://accounts.zoho.eu', clientId: '1000.ABC', patchStatus: true }, secrets: { clientSecret: 'zoho-secret', refreshToken: 'refresh-ok' } };
+const rubrikSource = { name: 'Backup', kind: 'rubrik', config: { url: 'https://acme.my.rubrik.com', clientId: 'client|abc', objectTypes: ['vsphere', 'hyperv', 'azure', 'gcp'] }, secrets: { clientSecret: 'rsc-secret' } };
+
+async function run(id: string) {
+  return (await admin.post(`/api/vm-sources/${id}/run?wait=true`).expect(200)).body;
+}
+async function vmByName(name: string) {
+  const { rows } = await pool.query('SELECT * FROM asset WHERE name = $1', [name]);
+  return rows[0];
+}
+async function list(s: Session = admin, q = '') {
+  return (await s.get(`/api/vms${q}`).expect(200)).body as VmListResponse;
+}
+async function observations(name: string) {
+  const { rows } = await pool.query(`SELECT o.*, s.name AS source_name FROM vm_observation o JOIN vm_source s ON s.id = o.source_id WHERE o.name_key = $1 ORDER BY s.name`, [name]);
+  return rows;
+}
+
+beforeAll(async () => {
+  ({ app, pool, config } = await setupTestApp({ deps: { vms: { ldapFactory: fakeLdap, http: fakeHttp, azureToken: async () => 'arm-token', netProbe: probe } } }));
+  admin = await login(app, 'admin');
+  editor = await login(app, 'editor');
+  viewer = await login(app, 'viewer');
+  operator = await login(app, 'operator');
+  for (const p of (await viewer.get('/api/plants').expect(200)).body as { id: string; code: string }[]) plants[p.code] = p.id;
+});
+
+afterAll(async () => {
+  await pool.end();
+});
+
+// ---------------------------------------------------------------------------- tests
+
+describe('rules', () => {
+  it('normalises names', () => {
+    expect(normalizeVmName('mucvmsql02.corp.example.com')).toEqual({ key: 'MUCVMSQL02', altered: false });
+    expect(normalizeVmName('MUCVMERP01 (old)')).toEqual({ key: 'MUCVMERP01', altered: true });
+    expect(normalizeVmName('MUCVMERP01_restore')).toEqual({ key: 'MUCVMERP01', altered: true });
+    expect(normalizeVmName('  DETVMIT2 ')).toEqual({ key: 'DETVMIT2', altered: false });
+    expect(normalizeVmName('10.1.2.3').key).toBe('10123');
+    expect(normalizeVmName('').key).toBe('');
+  });
+
+  it('recognises VMs by name or by what the source knows', () => {
+    expect(looksLikeVm('DETVMIT2', null, DEFAULT_VM_SETTINGS)).toBe(true);
+    expect(looksLikeVm('MUCHVHOST09', null, DEFAULT_VM_SETTINGS)).toBe(false);
+    expect(looksLikeVm('MUCHVHOST09', true, DEFAULT_VM_SETTINGS)).toBe(true);
+    expect(looksLikeVm('MUCVMSRV', false, DEFAULT_VM_SETTINGS)).toBe(false);
+    expect(looksLikeVm('MUCVMSRV', null, { vmPattern: '(' })).toBe(false);
+  });
+
+  it('derives the platform from the hardware', () => {
+    const r = DEFAULT_VM_SETTINGS.platformRules;
+    expect(platformFromHardware(['VMware, Inc.', 'VMware7,1'], r)).toEqual({ platform: 'VMware vSphere', virtual: true });
+    expect(platformFromHardware(['Microsoft Corporation', 'Virtual Machine'], r)).toEqual({ platform: 'Hyper-V', virtual: true });
+    expect(platformFromHardware(['QEMU', 'Standard PC (Q35 + ICH9, 2009)'], r)?.platform).toBe('HPE VM Essentials');
+    expect(platformFromHardware(['GCP', 'Google', 'Google Compute Engine'], r)?.platform).toBe('Google Cloud');
+    expect(platformFromHardware(['HPE', 'ProLiant DL380 Gen11'], r)).toEqual({ platform: 'Other', virtual: false });
+    expect(platformFromHardware([null, ''], r)).toBeNull();
+  });
+
+  it('reads the OU path', () => {
+    expect(ouPath('CN=X,OU=Production,OU=MUC,OU=Servers,DC=corp,DC=example,DC=com')).toBe('Servers › MUC › Production');
+    expect(ouPath('CN=X,CN=Computers,DC=corp,DC=com')).toBeNull();
+  });
+
+  it('computes chips and gaps', () => {
+    const active = new Set(['ad', 'arc', 'patch', 'backup'] as const);
+    const c = vmChips({ os: 'Windows Server 2022', attributes: {} }, [{ asset_id: 'x', category: 'ad', data: { health: 'ok' }, missing_since: null, source_name: 'AD' }], new Set(active));
+    expect(c.chips.ad.state).toBe('ok');
+    expect(c.chips.cloud).toMatchObject({ category: 'arc', state: 'missing' });
+    expect(c.gaps).toEqual(['arc_missing', 'patch_missing', 'backup_missing']);
+    const exempt = vmChips({ os: 'Ubuntu', attributes: { backup: false, patch_exempt: true, arc_exempt: true } }, [{ asset_id: 'x', category: 'patch', data: { health: 'ok' }, missing_since: null, source_name: 'P' }], new Set(active));
+    expect(exempt.gaps).toEqual([]);
+    expect(exempt.chips.ad.state).toBe('na');
+    const gone = vmChips({ os: 'Windows', attributes: {} }, [{ asset_id: 'x', category: 'ad', data: { health: 'warn', health_note: 'Last logon 200 days ago' }, missing_since: null, source_name: 'AD' }], new Set(active));
+    expect(gone.gaps).toEqual(['gone']);
+  });
+});
+
+describe('sources', () => {
+  it('only administrators manage sources; secrets are encrypted and never returned', async () => {
+    await editor.post('/api/vm-sources', adSource('corp.example.com', 'DC=corp,DC=example,DC=com')).expect(403);
+    await viewer.get('/api/vm-sources').expect(403);
+    await admin.post('/api/vm-sources', { ...adSource('bad', 'x'), config: { url: 'http://dc', baseDn: 'x', bindDn: 'y' } }).expect(400);
+    await admin.post('/api/vm-sources', { name: 'x', kind: 'azure', config: { auth: 'client_secret' } }).expect(400);
+    await admin.post('/api/vm-sources', { name: 'x', kind: 'manageengine', config: { variant: 'cloud', baseUrl: 'https://me.example.eu' } }).expect(400);
+    const s = (await admin.post('/api/vm-sources', adSource('corp.example.com', 'DC=corp,DC=example,DC=com')).expect(201)).body as VmSource;
+    expect(s.secrets_set).toEqual(['bindPassword']);
+    expect(JSON.stringify(s)).not.toContain('ad-pw');
+    const { rows } = await pool.query('SELECT secrets_enc FROM vm_source WHERE id = $1', [s.id]);
+    expect(rows[0].secrets_enc).toMatch(/^v1:/);
+    await admin.post('/api/vm-sources', adSource('corp.example.com', 'DC=corp,DC=example,DC=com')).expect(409);
+    sources.ad = s.id;
+    sources.ad2 = (await admin.post('/api/vm-sources', adSource('plant.example.local', 'DC=plant,DC=example,DC=local')).expect(201)).body.id;
+    sources.azure = (await admin.post('/api/vm-sources', azureSource).expect(201)).body.id;
+    sources.me = (await admin.post('/api/vm-sources', meSource).expect(201)).body.id;
+    sources.rubrik = (await admin.post('/api/vm-sources', rubrikSource).expect(201)).body.id;
+    // keeping a secret when it is not sent again
+    const upd = (await admin.put(`/api/vm-sources/${sources.me}`, { ...meSource, secrets: {} }).expect(200)).body as VmSource;
+    expect(upd.secrets_set.sort()).toEqual(['clientSecret', 'refreshToken']);
+  });
+});
+
+describe('merging', () => {
+  it('Active Directory: creates VMs by name pattern and plant prefix, links documented devices, skips physical servers', async () => {
+    const r = await run(sources.ad);
+    expect(r).toMatchObject({ status: 'ok', found: 7, created: 3, linked: 2, review: 1, skipped: 1 });
+    const sql = await vmByName('MUCVMSQL02');
+    expect(sql).toMatchObject({ type: 'vm', plant_id: plants.MUC, fqdn: 'mucvmsql02.corp.example.com', os: 'Windows Server 2019 Datacenter', created_by: null });
+    expect((await vmByName('PRGVMPRT01')).plant_id).toBe(plants.PRG);
+    const dc = await observations('MUC-DC01');
+    expect(dc[0]).toMatchObject({ state: 'linked', matched_by: 'name' });
+    expect((await vmByName('muc-dc01')).id).toBe(dc[0].asset_id);
+    const esx = await observations('MUC-ESX01');
+    expect(esx[0]).toMatchObject({ state: 'linked' });
+    expect((await observations('MUCHVHOST09'))[0].state).toBe('skipped');
+    expect((await observations('XQZVMAPP01'))[0]).toMatchObject({ state: 'review', review_reason: 'unknown_plant' });
+    expect(await vmByName('MUCHVHOST09')).toBeUndefined();
+    const audit = (await pool.query(`SELECT changes FROM audit_log WHERE action = 'create' AND entity_label = 'MUCVMSQL02'`)).rows[0];
+    expect(audit.changes._source).toBe('VM inventory: corp.example.com');
+  });
+
+  it('same name in another domain is never merged automatically', async () => {
+    const r = await run(sources.ad2);
+    expect(r).toMatchObject({ status: 'ok', found: 1, created: 0, review: 1 });
+    const o = (await observations('MUCVMSQL02')).find((x) => x.source_name === 'plant.example.local');
+    expect(o).toMatchObject({ state: 'review', review_reason: 'domain_mismatch', review_asset_id: (await vmByName('MUCVMSQL02')).id });
+  });
+
+  it('Azure Arc and Azure VMs: every source counts – links, creates, fills the platform, follows the pages', async () => {
+    const r = await run(sources.azure);
+    expect(r.status).toBe('ok');
+    expect(r).toMatchObject({ found: 6, created: 3, linked: 2, skipped: 1 });
+    const sql = await vmByName('MUCVMSQL02');
+    expect(sql.attributes).toMatchObject({ platform: 'VMware vSphere', vcpu: 4, ram_gb: 16 });
+    expect(sql.ip_address).toBe('10.10.20.31');
+    const ham = await vmByName('HAMVMFS01');
+    expect(ham).toMatchObject({ plant_id: plants.HAM });
+    expect(ham.attributes).toMatchObject({ platform: 'Hyper-V', vcpu: 2, ram_gb: 8 });
+    expect(await vmByName('SINVMAPP03')).toBeTruthy();
+    expect(await vmByName('CGNHV03')).toBeUndefined();
+    const az = await vmByName('MUCVMAZ01');
+    expect(az).toMatchObject({ ip_address: '10.20.4.11', os: 'Windows Server 2022 Datacenter Azure Edition' });
+    expect(az.attributes.platform).toBe('Azure');
+    expect(r.warnings).toEqual([expect.stringContaining('detectedProperties')]);
+    const graphCalls = calls.filter((c) => c.url === RESOURCE_GRAPH_URL);
+    expect(graphCalls.every((c) => c.headers?.authorization === 'Bearer arm-token')).toBe(true);
+    expect(graphCalls.some((c) => JSON.parse(c.body!).options.$skipToken === 'page2')).toBe(true);
+  });
+
+  it('ManageEngine cloud: Zoho token, computers and patch status', async () => {
+    const r = await run(sources.me);
+    expect(r).toMatchObject({ status: 'ok', found: 3, created: 1, linked: 2 });
+    const o = (await observations('MUCVMSQL02')).find((x) => x.category === 'patch');
+    expect(o.data.facts).toContainEqual(['Missing patches', '3 (1 critical)']);
+    expect(o.data.health).toBe('warn');
+    const cgn = (await observations('CGNVMMES01'))[0];
+    expect(cgn.data).toMatchObject({ health: 'warn', health_note: expect.stringContaining('60 days ago') });
+    expect((await vmByName('CGNVMMES01')).plant_id).toBe(plants.CGN);
+    const token = calls.find((c) => c.url === 'https://accounts.zoho.eu/oauth/v2/token')!;
+    expect(token.body).toContain('grant_type=refresh_token');
+  });
+
+  it('Rubrik: SLA and snapshot age, schema fallback with warning, relics and copies are not created', async () => {
+    const r = await run(sources.rubrik);
+    expect(r.status).toBe('ok');
+    expect(r.warnings).toEqual([expect.stringContaining('Hyper-V VMs: SLA / snapshot fields not available'), expect.stringContaining('Azure VMs: could not be read')]);
+    const mes = (await observations('MUCVMMES01')).find((x) => x.category === 'backup' && x.name === 'MUCVMMES01');
+    expect(mes.data).toMatchObject({ health: 'warn', platform: 'VMware vSphere' });
+    const copy = (await observations('MUCVMMES01')).find((x) => x.name === 'MUCVMMES01 (old)');
+    expect(copy).toMatchObject({ state: 'review', review_reason: 'name_differs', review_asset_id: (await vmByName('MUCVMMES01')).id });
+    expect((await observations('MUCVMOLD01'))[0].state).toBe('skipped');
+    expect(await vmByName('MUCVMOLD01')).toBeUndefined();
+    const chi = (await observations('CHIVMDC02'))[0];
+    expect(chi.data).toMatchObject({ health: 'bad', health_note: expect.stringContaining('Not protected') });
+    expect((await observations('HAMVMFS01')).find((x) => x.category === 'backup')).toMatchObject({ state: 'linked' });
+  });
+
+  it('a second run changes nothing and creates nothing twice', async () => {
+    const before = (await pool.query(`SELECT count(*)::int AS n FROM asset WHERE type = 'vm'`)).rows[0].n;
+    for (const id of [sources.ad, sources.azure, sources.me, sources.rubrik]) expect((await run(id)).created).toBe(0);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM asset WHERE type = 'vm'`)).rows[0].n).toBe(before);
+  });
+});
+
+describe('VM list', () => {
+  it('shows where every VM is found and what is missing', async () => {
+    const l = await list();
+    const byName = Object.fromEntries(l.items.map((i) => [i.name, i]));
+    expect(l.active_categories.sort()).toEqual(['ad', 'arc', 'azure', 'backup', 'patch']);
+    expect(byName.MUCVMSQL02.chips).toMatchObject({ ad: { state: 'ok' }, cloud: { category: 'arc', state: 'ok' }, patch: { state: 'warn' }, backup: { state: 'missing' } });
+    expect(byName.MUCVMSQL02.gaps).toEqual(['patch_warn', 'backup_missing']);
+    expect(byName.MUCVMSQL02.platform).toBe('VMware vSphere');
+    expect(byName.MUCVMMES01.gaps).toEqual(['arc_warn', 'backup_warn']);
+    expect(byName.MUCVMMES01.power).toBe('off');
+    expect(byName.MUCVMAZ01.chips.cloud).toMatchObject({ category: 'azure', state: 'ok' });
+    expect(byName.MUCVMAZ01.power).toBe('on');
+    expect(byName.PRGVMPRT01.gaps).toEqual(['gone']);
+    expect(byName.HAMVMFS01.chips.backup.state).toBe('ok');
+    expect(byName.CHIVMDC02.chips.backup).toMatchObject({ state: 'missing', note: expect.stringContaining('Not protected') });
+    expect(l.counts.backup_missing).toBeGreaterThan(0);
+    expect(l.counts.review).toBe(3);
+    const filtered = await list(admin, '?gap=backup_missing');
+    expect(filtered.items.every((i) => i.gaps.includes('backup_missing'))).toBe(true);
+    expect((await list(admin, '?platform=Hyper-V')).items.map((i) => i.name).sort()).toEqual(['HAMVMFS01']);
+    await admin.get('/api/vms?gap=nonsense').expect(400);
+  });
+
+  it('respects the plant scope', async () => {
+    const l = await list(operator);
+    expect(l.items.length).toBeGreaterThan(0);
+    expect(l.items.every((i) => i.plant_code === 'MUC')).toBe(true);
+    const ham = await vmByName('HAMVMFS01');
+    await operator.get(`/api/vms/${ham.id}/sources`).expect(403);
+    const mine = await vmByName('MUCVMSQL02');
+    const d = (await operator.get(`/api/vms/${mine.id}/sources`).expect(200)).body as { observations: VmObservation[] };
+    expect(d.observations.map((o) => o.category).sort()).toEqual(['ad', 'arc', 'patch']);
+    expect(d.observations[0]).not.toHaveProperty('raw');
+  });
+});
+
+describe('review', () => {
+  it('needs write permission and hides other plants', async () => {
+    await viewer.get('/api/vm-observations').expect(403);
+    const all = (await admin.get('/api/vm-observations').expect(200)).body as VmObservation[];
+    expect(all.map((o) => o.name).sort()).toEqual(['MUCVMMES01 (old)', 'MUCVMSQL02', 'XQZVMAPP01']);
+    const forLocal = (await (await login(app, 'local')).get('/api/vm-observations').expect(200)).body as VmObservation[];
+    expect(forLocal.map((o) => o.name).sort()).toEqual(['MUCVMMES01 (old)', 'MUCVMSQL02']);
+  });
+
+  it('create with a chosen plant, merge, ignore, unlink and reset', async () => {
+    const obs = (await admin.get('/api/vm-observations').expect(200)).body as VmObservation[];
+    const xqz = obs.find((o) => o.name === 'XQZVMAPP01')!;
+    await operator.post(`/api/vm-observations/${xqz.id}/create`, { plant_id: plants.MUC }).expect(403); // operators may not write
+    const created = (await editor.post(`/api/vm-observations/${xqz.id}/create`, { plant_id: plants.CHI }).expect(201)).body;
+    expect(await vmByName('XQZVMAPP01')).toMatchObject({ id: created.id, plant_id: plants.CHI });
+
+    const copy = obs.find((o) => o.name === 'MUCVMMES01 (old)')!;
+    await editor.post(`/api/vm-observations/${copy.id}/link`, { asset_id: copy.review_asset_id }).expect(200);
+    expect((await pool.query('SELECT state, matched_by FROM vm_observation WHERE id = $1', [copy.id])).rows[0]).toEqual({ state: 'linked', matched_by: 'manual' });
+
+    const other = obs.find((o) => o.name === 'MUCVMSQL02')!;
+    await editor.post(`/api/vm-observations/${other.id}/ignore`).expect(200);
+    expect((await list()).counts.review).toBe(0);
+
+    // unlink: never linked automatically again
+    const ad = (await observations('MUCVMSQL02')).find((x) => x.source_name === 'corp.example.com');
+    await editor.post(`/api/vm-observations/${ad.id}/unlink`).expect(200);
+    await run(sources.ad);
+    expect((await pool.query('SELECT state, review_reason FROM vm_observation WHERE id = $1', [ad.id])).rows[0]).toEqual({ state: 'review', review_reason: 'unlinked' });
+    // reset: automatic matching again
+    expect((await editor.post(`/api/vm-observations/${ad.id}/reset`).expect(200)).body.state).toBe('linked');
+    // raw data for troubleshooting
+    const raw = (await editor.get(`/api/vm-observations/${ad.id}/raw`).expect(200)).body.raw;
+    expect(raw.dn).toContain('CN=MUCVMSQL02');
+  });
+
+  it('a VM that disappears from a source is marked as missing, not deleted', async () => {
+    const saved = adEntries['DC=corp,DC=example,DC=com'];
+    adEntries['DC=corp,DC=example,DC=com'] = saved.filter((e) => e.cn !== 'MUCVMMES01');
+    try {
+      const r = await run(sources.ad);
+      expect(r.missing).toBe(1);
+      const o = (await observations('MUCVMMES01')).find((x) => x.category === 'ad');
+      expect(o.missing_since).not.toBeNull();
+      const item = (await list()).items.find((i) => i.name === 'MUCVMMES01')!;
+      expect(item.chips.ad).toMatchObject({ state: 'missing', note: expect.stringContaining('No longer reported by corp.example.com') });
+      expect(await vmByName('MUCVMMES01')).toMatchObject({ status: 'active' });
+    } finally {
+      adEntries['DC=corp,DC=example,DC=com'] = saved;
+    }
+    await run(sources.ad);
+    expect((await observations('MUCVMMES01')).find((x) => x.category === 'ad').missing_since).toBeNull();
+  });
+});
+
+describe('failures and troubleshooting', () => {
+  it('a failed run keeps the data and explains what to do', async () => {
+    state.azureForbidden = true;
+    try {
+      const r = await run(sources.azure);
+      expect(r.status).toBe('error');
+      expect(r.error).toContain('no permission');
+      expect(r.error).toContain('Hint: Assign the role "Reader"');
+      expect((await observations('HAMVMFS01')).find((x) => x.category === 'arc').missing_since).toBeNull();
+      const s = ((await admin.get('/api/vm-sources').expect(200)).body as VmSource[]).find((x) => x.id === sources.azure)!;
+      expect(s.last_status).toMatch(/^Failed:/);
+      expect(s.last_run).toMatchObject({ status: 'error' });
+    } finally {
+      state.azureForbidden = false;
+    }
+  });
+
+  it('"Check connection" goes step by step and gives hints', async () => {
+    const check = (body: object) => admin.post('/api/vm-sources/check', body).expect(200).then((r) => r.body);
+    const good = await check({ ...adSource('x', 'DC=corp,DC=example,DC=com') });
+    expect(good.ok).toBe(true);
+    expect(good.steps.map((s: { key: string; status: string }) => `${s.key}:${s.status}`)).toEqual(['dns:ok', 'tcp:ok', 'tls:ok', 'auth:ok', 'query:ok', 'fields:ok']);
+    expect(good.sample).toContain('MUCVMSQL02');
+
+    const wrongPw = await check({ ...adSource('x', 'DC=corp,DC=example,DC=com'), secrets: { bindPassword: 'nope' } });
+    expect(wrongPw.ok).toBe(false);
+    expect(wrongPw.steps.find((s: { key: string }) => s.key === 'auth')).toMatchObject({ status: 'failed', hint: expect.stringContaining('Bind DN or password') });
+
+    // stored secrets are used when the form sends none
+    const stored = await check({ ...adSource('x', 'DC=corp,DC=example,DC=com'), id: sources.ad, secrets: {} });
+    expect(stored.ok).toBe(true);
+
+    probe.fail = 'tls';
+    const untrusted = await check(adSource('x', 'DC=corp,DC=example,DC=com'));
+    expect(untrusted.steps.find((s: { key: string }) => s.key === 'tls')).toMatchObject({ status: 'failed', hint: expect.stringContaining('internal CA') });
+    expect(untrusted.steps.find((s: { key: string }) => s.key === 'auth').status).toBe('skipped');
+    probe.fail = 'tcp';
+    const blocked = await check(azureSource);
+    expect(blocked.steps.find((s: { key: string }) => s.key === 'tcp')).toMatchObject({ status: 'failed', hint: expect.stringContaining('firewall') });
+    probe.fail = 'dns';
+    const dns = await check(rubrikSource);
+    expect(dns.steps[0]).toMatchObject({ key: 'dns', status: 'failed', hint: expect.stringContaining('DNS') });
+    probe.fail = undefined;
+
+    const zoho = await check({ ...meSource, secrets: { clientSecret: 'zoho-secret', refreshToken: 'expired' } });
+    expect(zoho.steps.find((s: { key: string }) => s.key === 'auth')).toMatchObject({ status: 'failed', hint: expect.stringContaining('refresh token is invalid') });
+
+    const rubrik = await check(rubrikSource);
+    expect(rubrik.ok).toBe(true);
+    expect(rubrik.steps.find((s: { key: string }) => s.key === 'fields').status).toBe('warn');
+    const badRubrik = await check({ ...rubrikSource, secrets: { clientSecret: 'old' } });
+    expect(badRubrik.steps.find((s: { key: string }) => s.key === 'auth')).toMatchObject({ status: 'failed', hint: expect.stringContaining('secret') });
+    await editor.post('/api/vm-sources/check', adSource('x', 'y')).expect(403);
+  });
+
+  it('settings validate the name pattern', async () => {
+    const s = (await viewer.get('/api/vm-settings').expect(200)).body;
+    expect(s.vmPattern).toBe('^[A-Z0-9]{3}VM');
+    await editor.put('/api/vm-settings', s).expect(403);
+    await admin.put('/api/vm-settings', { ...s, vmPattern: '([' }).expect(400);
+    await admin.put('/api/vm-settings', { ...s, staleDays: 30 }).expect(200);
+    expect((await viewer.get('/api/vm-settings').expect(200)).body.staleDays).toBe(30);
+  });
+});
+
+describe('push API and schedule', () => {
+  it('a script reports VMs with an API token', async () => {
+    const push = (await admin.post('/api/vm-sources', { name: 'Hyper-V script', kind: 'push', config: { category: 'other' } }).expect(201)).body as VmSource;
+    await admin.post(`/api/vm-sources/${push.id}/run?wait=true`).expect(400);
+    const token = (await admin.post('/api/settings/api-tokens', { name: 'Hyper-V collector', role: 'editor' }).expect(201)).body.token as string;
+    const put = (body: object, t = token) => request(app).put(`/api/vm-sources/${push.id}/observations`).set('authorization', `Bearer ${t}`).send(body);
+    const res = await put({ items: [{ name: 'SINVMHV07', os: 'Windows Server 2022', platform: 'Hyper-V', vcpu: 2 }, { name: 'SINVMAPP03' }] }).expect(200);
+    expect(res.body).toMatchObject({ trigger: 'push', status: 'ok', found: 2, created: 1, linked: 1 });
+    expect((await vmByName('SINVMHV07')).attributes).toMatchObject({ platform: 'Hyper-V', vcpu: 2 });
+    const second = await put({ items: [{ name: 'SINVMHV07' }] }).expect(200);
+    expect(second.body.missing).toBe(1);
+    await put({ items: [{ name: '' }] }).expect(400);
+    await request(app).put(`/api/vm-sources/${sources.ad}/observations`).set('authorization', `Bearer ${token}`).send({ items: [] }).expect(400);
+    const viewerToken = (await admin.post('/api/settings/api-tokens', { name: 'Read only', role: 'viewer' }).expect(201)).body.token as string;
+    await put({ items: [] }, viewerToken).expect(403);
+  });
+
+  it('the scheduler runs due sources only', async () => {
+    await pool.query(`UPDATE vm_source SET last_run_at = now()`);
+    await pool.query(`UPDATE vm_source SET last_run_at = now() - interval '7 hours' WHERE id = $1`, [sources.me]);
+    expect(await runDueVmSources(pool, config, { http: fakeHttp, ldapFactory: fakeLdap, azureToken: async () => 'arm-token' })).toBe(1);
+    const { rows } = await pool.query(`SELECT trigger FROM vm_run WHERE source_id = $1 ORDER BY started_at DESC LIMIT 1`, [sources.me]);
+    expect(rows[0].trigger).toBe('schedule');
+  });
+
+  it('deleting a source keeps the VMs', async () => {
+    const before = (await pool.query(`SELECT count(*)::int AS n FROM asset WHERE type = 'vm'`)).rows[0].n;
+    await admin.del(`/api/vm-sources/${sources.ad2}`).expect(204);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM asset WHERE type = 'vm'`)).rows[0].n).toBe(before);
+    expect((await pool.query('SELECT count(*)::int AS n FROM vm_observation WHERE source_id = $1', [sources.ad2])).rows[0].n).toBe(0);
+  });
+});

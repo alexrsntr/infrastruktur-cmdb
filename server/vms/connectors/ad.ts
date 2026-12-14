@@ -42,7 +42,9 @@ export async function collectAdVms(cfg: AdVmConfig, opts: CollectOptions): Promi
     result = await collectAd({ url: cfg.url, baseDn: cfg.baseDn, bindDn: cfg.bindDn, serversOnly: cfg.serversOnly, tlsInsecure: false }, { bindPassword: opts.secrets.bindPassword }, factory);
   } catch (err) {
     const hint = ldapHint(err);
-    throw new VmSourceError(`Active Directory: ${(err as Error).message}`, /InvalidCredentials|49|bind/i.test(String((err as Error).message)) ? 'auth' : 'query', hint);
+    const e = err as { code?: number | string; name?: string; message?: string };
+    const isAuth = e?.code === 49 || /InvalidCredentials|data 52e|bind/i.test(`${e?.name ?? ''} ${e?.message ?? ''}`);
+    throw new VmSourceError(`Active Directory: ${e?.message ?? String(err)}`, isAuth ? 'auth' : 'query', hint);
   }
   const stale = opts.settings.staleDays;
   const found: VmFinding[] = result.found.map((d) => {

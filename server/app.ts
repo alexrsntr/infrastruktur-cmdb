@@ -30,10 +30,12 @@ import { networkRouter } from './routes/network';
 import { applicationsRouter } from './routes/applications';
 import { integrationsRouter } from './routes/integrations';
 import { discoveryRouter } from './routes/discovery';
+import { vmsRouter } from './routes/vms';
 import { qualityRouter } from './routes/quality';
 import { scorecardsRouter } from './routes/scorecards';
 import { certificatesRouter } from './routes/certificates';
 import type { DiscoveryDeps } from './discovery/service';
+import type { VmDeps } from './vms/service';
 import type { FetchLike } from './services/webhooks';
 import { EntraService, type EntraDeps } from './entra/service';
 
@@ -63,6 +65,8 @@ export interface AppDeps {
   webhookFetch?: FetchLike;
   /** SNMP / LDAP replacements for discovery tests */
   discovery?: DiscoveryDeps;
+  /** network replacements for the VM inventory tests */
+  vms?: VmDeps;
 }
 
 export function createApp(pool: Pool, config: Config, deps: AppDeps = {}) {
@@ -133,7 +137,10 @@ export function createApp(pool: Pool, config: Config, deps: AppDeps = {}) {
       },
     }),
   );
-  app.use(express.json({ limit: '2mb' }));
+  // the VM push API receives whole inventories in one request
+  const jsonBody = express.json({ limit: '2mb' });
+  const largeJsonBody = express.json({ limit: '25mb' });
+  app.use((req, res, next) => (req.method === 'PUT' && /^\/api\/vm-sources\/[^/]+\/observations$/.test(req.path) ? largeJsonBody : jsonBody)(req, res, next));
   app.use(loadUser(pool));
 
   // ---- auth ----
@@ -167,6 +174,7 @@ export function createApp(pool: Pool, config: Config, deps: AppDeps = {}) {
   api.use(certificatesRouter(pool, config));
   api.use(integrationsRouter(pool, config, { fetch: deps.webhookFetch }));
   api.use(discoveryRouter(pool, config, deps.discovery));
+  api.use(vmsRouter(pool, config, deps.vms));
   api.use(qualityRouter(pool));
   api.use((_req, _res, next) => next(new HttpError(404, 'API endpoint not found')));
   app.use('/api', api);

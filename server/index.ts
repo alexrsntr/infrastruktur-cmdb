@@ -8,6 +8,7 @@ import { checkSecretsKey } from './lib/secrets';
 import { startScheduler } from './services/scheduler';
 import { startWebhookDispatcher } from './services/webhooks';
 import { startDiscoveryScheduler } from './discovery/service';
+import { startVmScheduler } from './vms/service';
 
 async function main() {
   const config = loadConfig();
@@ -27,6 +28,7 @@ async function main() {
   const stopScheduler = config.notificationsScheduler ? startScheduler(pool, config) : () => undefined;
   const stopWebhooks = startWebhookDispatcher(pool, config);
   const stopDiscovery = startDiscoveryScheduler(pool, config);
+  const stopVms = startVmScheduler(pool, config);
 
   const app = createApp(pool, config);
   const onListening = () => {
@@ -39,6 +41,7 @@ async function main() {
     stopScheduler();
     stopWebhooks();
     stopDiscovery();
+    stopVms();
     server.close(() => {
       pool.end().finally(() => process.exit(0));
     });
