@@ -5,8 +5,9 @@ Einrichtung und Fehlerbehebung je Quelle: [VIRTUAL_MACHINES.md](VIRTUAL_MACHINES
 
 ## A) Lokal mit dem Windows-Testpaket
 
-1. GitHub → **Actions** → Workflow **Windows package** → letzter Lauf auf Branch `feature/virtual-machines`
+1. GitHub → **Actions** → Workflow **Windows package** → letzter Lauf auf `main`
    → unten das Artefakt **windows-package** herunterladen (GitHub-Anmeldung nötig).
+   Ab dem nächsten Release ist das VM-Inventar auch im normalen Download enthalten.
 2. ZIP entpacken, **`Start CMDB.cmd`** doppelklicken, Administrator anlegen.
    Die Demo-Daten enthalten fünf Demo-Quellen (AD, Arc, Azure, Patch, Backup) und rund 45 VMs mit Lücken
    und Prüffällen.
@@ -25,17 +26,16 @@ Einrichtung und Fehlerbehebung je Quelle: [VIRTUAL_MACHINES.md](VIRTUAL_MACHINES
      *Reader* auf den Subscriptions
    - Jede Quelle zuerst mit **Check connection** prüfen, dann **Run now**.
 
-## B) In Azure mit dem Test-Image
+## B) In Azure
 
-Nach dem Push baut GitHub das Image **`ghcr.io/alexrsntr/infrastruktur-cmdb:feature-virtual-machines`**
-(Workflow *Docker image*; `latest` bleibt unverändert).
+Das VM-Inventar ist auf `main`, also im Image **`ghcr.io/alexrsntr/infrastruktur-cmdb:latest`**.
 
 1. **Vorher**: Uhrzeit notieren. Der PostgreSQL Flexible Server kann per Point-in-Time-Restore auf diesen
    Zeitpunkt zurück, falls nötig.
-2. Web-App → **Deployment Center** (oder *Configuration*) → Image-Tag `latest` → `feature-virtual-machines`
-   → speichern → **Neu starten**.
-   - Beim Start legt Migration `027_vm_inventory` drei neue Tabellen an.
-   - An bestehenden Tabellen ändert sich nichts.
+2. Web-App **neu starten**, dann zieht sie das neue `:latest`.
+   - Beim Start legt Migration `027_vm_inventory` drei neue Tabellen an
+     (und `026_plant_reference_sync` die Werks-Trigger).
+   - An bestehenden Daten ändert sich nichts außer der einmaligen Werks-Reparatur aus 026.
 3. **Managed Identity** einschalten und Leserechte vergeben:
    - Web-App → *Identity* → *System assigned* → **On**
    - Danach die Rolle **Reader** auf der Management Group (oder den Subscriptions) mit den Arc-Servern zuweisen
@@ -46,7 +46,8 @@ Nach dem Push baut GitHub das Image **`ghcr.io/alexrsntr/infrastruktur-cmdb:feat
 5. **Run now** je Quelle, danach **VMs** ansehen.
    - Unter *Runs* stehen Warnungen, z. B. Felder, die eure ManageEngine- oder Rubrik-Version anders nennt.
    - *Raw data* zeigt die Originaldaten.
-6. **Zurück**: Image-Tag wieder auf `latest` stellen → Neu starten.
+6. **Zurück**: Web-App → **Deployment Center** (oder *Configuration*) → Image-Tag `latest` → `sha-0e8af71`
+   (der Stand vor Node 26 und VM-Inventar) → speichern → Neu starten.
    - Die alte Version ignoriert die neuen Tabellen.
    - Bereits angelegte VMs bleiben als normale Geräte (Typ *Virtual Machine*) erhalten.
 
