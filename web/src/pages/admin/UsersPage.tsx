@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
@@ -342,8 +342,28 @@ export function UsersPage() {
     return <Result status="403" title="No access" subTitle="User management is restricted to administrators." />;
   }
 
+  // signed in with Microsoft without app role / mapped group – they see everything with the default role while the switch is off
+  const withoutEntraRole = (users.data ?? []).filter((u) => u.active && u.oid && !u.has_password && u.role_source === 'local');
+  const openToTenant = !!entraSettings.data?.enabled && !entraSettings.data.requireAppRole;
+
   const usersContent = (
     <>
+        {openToTenant && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16 }}
+            title="Everybody in your tenant can sign in"
+            description={
+              <>
+                “Only users with a role may sign in” is off: people without a CMDB app role or mapped group get the default role and see everything.
+                {withoutEntraRole.length > 0 && ` ${withoutEntraRole.length} user(s) signed in this way (tag “no Entra role”).`} Turn it on under{' '}
+                <Link to="/admin/settings?tab=entra">Settings → Microsoft Entra ID</Link> – their sessions end at once and they get an error message at the next
+                sign-in.
+              </>
+            }
+          />
+        )}
         <Alert
           type="info"
           showIcon
@@ -412,8 +432,16 @@ export function UsersPage() {
                           Entra group
                         </Tag>
                       </Tooltip>
+                    ) : u.oid && !u.has_password ? (
+                      <Tooltip title="Signs in with Microsoft, but has neither a CMDB app role nor a mapped Entra group – the role comes from the CMDB (default role or set here). Refused while “Only users with a role may sign in” is on.">
+                        <Tag color="orange" variant="filled">
+                          no Entra role
+                        </Tag>
+                      </Tooltip>
                     ) : (
-                      <Tag variant="filled">local</Tag>
+                      <Tooltip title={u.has_password ? 'Local account (e-mail and password) – the role is set here' : 'Pre-provisioned – the role is set here until the first Microsoft sign-in'}>
+                        <Tag variant="filled">{u.has_password ? 'local account' : 'set here'}</Tag>
+                      </Tooltip>
                     )}
                   </Space>
                 ),

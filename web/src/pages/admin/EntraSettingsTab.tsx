@@ -249,7 +249,7 @@ export function EntraSettingsTab() {
                     Only users with a role may sign in <EnvTag show={s.locked.requireAppRole} name="ENTRA_REQUIRE_APP_ROLE" />
                   </>
                 }
-                extra="On: only users with an app role (CMDB.Admin/Editor/Operator/Viewer) or a mapped Entra group can sign in. Off: everybody in the tenant can sign in with the default role."
+                extra="On (recommended): only users with an app role (CMDB.Admin/Editor/Operator/Viewer) or a mapped Entra group can sign in – the others get an error message. Running sessions of users without a role end at once. Off: everybody in the tenant can sign in and sees everything with the default role (Viewer)."
               >
                 <Switch disabled={s.locked.requireAppRole} />
               </Form.Item>

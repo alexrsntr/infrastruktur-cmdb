@@ -158,6 +158,39 @@ describe('Microsoft sign-in', () => {
     await admin.put('/api/settings/entra', { requireAppRole: false }).expect(200);
   });
 
+  it('switching "only users with a role" on ends running sessions without an Entra role at once', async () => {
+    // signed in while the switch is off: default role, role not from Entra
+    const walter = await signInAs({ oid: U(20), preferred_username: 'walter@example.com', name: 'Walter' });
+    expect((await walter.agent.get('/api/me').expect(200)).body.user).toMatchObject({ role: 'viewer', roleSource: 'local' });
+    const vera = await signInAs({ oid: U(21), preferred_username: 'vera@example.com', name: 'Vera', roles: ['CMDB.Viewer'] });
+
+    await admin.put('/api/settings/entra', { requireAppRole: true }).expect(200);
+    try {
+      // no access any more – not only at the next sign-in
+      await walter.agent.get('/api/assets').expect(401);
+      expect((await walter.agent.get('/api/me')).body.user ?? null).toBeNull();
+      // app role, group role and the password sign-in of the administrator are not affected
+      expect((await vera.agent.get('/api/me').expect(200)).body.user).toMatchObject({ role: 'viewer', roleSource: 'entra' });
+      await admin.get('/api/assets').expect(200);
+      // signing in again is refused with a message
+      const again = await signInAs({ oid: U(20), preferred_username: 'walter@example.com', name: 'Walter' });
+      expect(again.cb.status).toBe(403);
+      expect(again.cb.text).toMatch(/not been assigned a role/);
+    } finally {
+      await admin.put('/api/settings/entra', { requireAppRole: false }).expect(200);
+    }
+  });
+
+  it('an administrator without own Entra role cannot switch it on from a Microsoft session (would lock out)', async () => {
+    const max = await signInAs({ oid: U(22), preferred_username: 'max@example.com', name: 'Max' });
+    const row = ((await admin.get('/api/users').expect(200)).body as { id: string; email: string }[]).find((u) => u.email === 'max@example.com')!;
+    await admin.put(`/api/users/${row.id}`, { role: 'admin', plant_scope: [], active: true }).expect(200);
+    const maxApi = api(max.agent, await csrfOf(max.agent));
+    const res = await maxApi.put('/api/settings/entra', { requireAppRole: true }).expect(409);
+    expect(res.body.error).toMatch(/lock yourself out/);
+    expect((await admin.get('/api/settings/entra').expect(200)).body.requireAppRole).toBe(false);
+  });
+
   it('refuses the sign-in if group memberships cannot be read (fail closed), unless the token has an app role', async () => {
     // a user whose memberships are not cached yet (results are cached for 60 s)
     fake.state.graphError = { status: 403, code: 'Authorization_RequestDenied', path: '/users/' };

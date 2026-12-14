@@ -84,8 +84,26 @@ async function loadTokenUser(pool: Pool, req: Request): Promise<boolean> {
   return true;
 }
 
+export interface LoadUserOptions {
+  /** "Only users with a role may sign in" is on (Microsoft sign-in) */
+  roleRequired?: () => Promise<boolean>;
+  /** BOOTSTRAP_ADMINS – always allowed */
+  isBootstrapAdmin?: (email: string | null) => boolean;
+}
+
+/**
+ * A Microsoft sign-in whose role does not come from Entra (app role or mapped group) – the default role or a role
+ * set in the CMDB. Refused while "only users with a role" is on: also for sessions that started before it was
+ * switched on (sessions are sliding, they would otherwise last as long as the person keeps working).
+ */
+async function lacksRequiredRole(req: Request, row: UserRow, opts: LoadUserOptions): Promise<boolean> {
+  if (req.session.authMethod !== 'entra' || row.role_source !== 'local' || !opts.roleRequired) return false;
+  if (opts.isBootstrapAdmin?.(row.email)) return false;
+  return opts.roleRequired();
+}
+
 /** Loads the current user from the session (or API token) on every request so role/scope changes apply immediately. */
-export function loadUser(pool: Pool) {
+export function loadUser(pool: Pool, opts: LoadUserOptions = {}) {
   return async (req: Request, _res: Response, next: NextFunction) => {
     try {
       if (req.path.startsWith('/api/') && (await loadTokenUser(pool, req))) return next();
@@ -94,17 +112,21 @@ export function loadUser(pool: Pool) {
     }
     const userId = req.session?.userId;
     if (!userId) return next();
-    const { rows } = await pool.query<UserRow>(
-      'SELECT id, display_name, email, role, role_source, plant_scope, active FROM app_user WHERE id = $1',
-      [userId],
-    );
-    const row = rows[0];
-    if (!row || !row.active) {
-      delete req.session.userId;
-      return next();
+    try {
+      const { rows } = await pool.query<UserRow>(
+        'SELECT id, display_name, email, role, role_source, plant_scope, active FROM app_user WHERE id = $1',
+        [userId],
+      );
+      const row = rows[0];
+      if (!row || !row.active || (await lacksRequiredRole(req, row, opts))) {
+        delete req.session.userId;
+        return next();
+      }
+      req.user = toCurrentUser(row);
+      next();
+    } catch (err) {
+      next(err);
     }
-    req.user = toCurrentUser(row);
-    next();
   };
 }
 

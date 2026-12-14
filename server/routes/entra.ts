@@ -16,6 +16,7 @@ import {
 } from '../../shared/entra';
 import type { Config } from '../config';
 import { requireAdmin } from '../auth/context';
+import { isBootstrapAdmin } from '../auth/routes';
 import { audit } from '../lib/audit';
 import { HttpError, badRequest, parse } from '../lib/http';
 import { plantBoundRoleCheck } from '../lib/schemas';
@@ -204,6 +205,14 @@ export function entraRouter(pool: Pool, config: Config, entra: EntraService): Ro
     }
     if (rt.enabled && secretChange === 'removed' && effective.credential === 'secret') {
       throw new HttpError(409, 'Microsoft sign-in is active and needs the client secret. Enter a new secret instead of removing it.');
+    }
+    // the switch also ends running sessions without an Entra role – including the one of the person switching it on
+    const ownSessionWouldEnd = req.session.authMethod === 'entra' && req.user!.roleSource === 'local' && !isBootstrapAdmin(config, req.user!.email);
+    if (next.requireAppRole && !rt.requireAppRole && ownSessionWouldEnd) {
+      throw new HttpError(
+        409,
+        'You would lock yourself out: you signed in with Microsoft, but your role is set in this application, not by an app role or group. Assign yourself the app role CMDB.Admin or a mapped group first and sign in again.',
+      );
     }
     if (rt.enabled && next.requireAppRole && !rt.requireAppRole && effectiveLocalLogin(config, rt) === 'off' && req.user!.roleSource === 'local') {
       throw new HttpError(

@@ -270,6 +270,10 @@ both host names there.
    wrong (wrong ID, secret expired, consent missing, firewall).
 3. **Test sign-in with Microsoft** – sign in with *your* Microsoft account. It is linked to your CMDB account and
    must result in the administrator role (no lower app role), otherwise activating could lock you out.
+   **Only users with a role may sign in** is on by default: only people with an app role (`CMDB.*`) or a mapped Entra
+   group get in, everybody else gets an error message – so your account needs `CMDB.Admin` (or a group mapped to
+   Administrator). Switched off, everybody in the tenant can sign in and sees everything with the default role
+   (Viewer); the user list then marks them *no Entra role*. Switching it on again ends their running sessions at once.
 4. **Activate sign-in with Microsoft.** The login page now shows *Sign in with Microsoft*; existing accounts are
    linked at the first sign-in by their e-mail address (= user principal name), so history and plant scopes stay.
 5. Optional, under *Users & permissions → Microsoft Entra ID*: search users and groups, add people before their first
