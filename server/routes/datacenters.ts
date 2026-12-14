@@ -129,7 +129,8 @@ async function loadDetail(db: DbClient, id: string, user: CurrentUser) {
   const rackIds = racks.map((r) => r.id);
   const { rows: devices } = await db.query(
     `SELECT a.id, a.name, a.type, a.status, a.model, a.ip_address, a.rack_id, a.rack_u, a.rack_height_u,
-            a.attributes->>'cluster' AS cluster, a.attributes->>'role' AS role
+            COALESCE((SELECT c.name FROM asset_relation cr JOIN asset c ON c.id = cr.target_id
+                      WHERE cr.source_id = a.id AND cr.relation = 'member_of' AND c.type = 'cluster' ORDER BY c.name LIMIT 1), a.attributes->>'cluster') AS cluster, a.attributes->>'role' AS role
      FROM asset a WHERE a.rack_id = ANY($1::uuid[])
      ORDER BY a.rack_u DESC NULLS LAST, a.name`,
     [rackIds],
@@ -137,7 +138,8 @@ async function loadDetail(db: DbClient, id: string, user: CurrentUser) {
   // Network, server, storage and power devices documented in the site's room but not mounted in a rack
   const { rows: loose } = await db.query(
     `SELECT s.id AS site_id, a.id, a.name, a.type, a.status, a.model, a.ip_address, NULL::uuid AS rack_id, NULL::int AS rack_u, a.rack_height_u,
-            a.attributes->>'cluster' AS cluster, a.attributes->>'role' AS role
+            COALESCE((SELECT c.name FROM asset_relation cr JOIN asset c ON c.id = cr.target_id
+                      WHERE cr.source_id = a.id AND cr.relation = 'member_of' AND c.type = 'cluster' ORDER BY c.name LIMIT 1), a.attributes->>'cluster') AS cluster, a.attributes->>'role' AS role
      FROM datacenter_site s JOIN asset a
        ON a.building_id = s.building_id AND a.rack_id IS NULL AND a.type IN ('switch','router','firewall','wlan_controller','server','storage','backup_appliance','ups','pdu')
       AND s.room IS NOT NULL AND lower(btrim(coalesce(a.room, ''))) = lower(btrim(s.room))
@@ -170,7 +172,7 @@ async function loadDetail(db: DbClient, id: string, user: CurrentUser) {
   );
   const connections = relations.map((r) => ({ ...r, source_site_id: deviceSite.get(r.source_id)!, target_site_id: deviceSite.get(r.target_id)! }));
 
-  // Clusters (from the "cluster" attribute of servers), stretched when members sit in two or more sites
+  // Clusters (the cluster object a server is a member of, otherwise its "cluster" field), stretched when members sit in two or more sites
   const clusterMap = new Map<string, Record<string, string[]>>();
   for (const s of siteDetails) {
     for (const rack of s.racks) {

@@ -15,7 +15,8 @@ export const APP_STATUS_META: Record<AppStatus, { label: string; color: string }
  * Relations along which a failure spreads: the source depends on the target
  * (an access point on its uplink switch, a VM on its host, a server on its UPS …).
  */
-export const IMPACT_RELATIONS: RelationType[] = ['uplink', 'runs_on', 'powered_by', 'depends_on'];
+/** a failing target takes its sources down – "member_of" not: one failing host does not take the cluster down */
+export const IMPACT_RELATIONS: RelationType[] = ['uplink', 'runs_on', 'powered_by', 'depends_on', 'uses_storage'];
 
 /** A license that ends within this many days is shown as "expires soon" */
 export const LICENSE_WARN_DAYS = 90;

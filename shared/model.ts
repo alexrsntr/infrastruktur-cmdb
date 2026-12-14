@@ -278,8 +278,32 @@ export const ASSET_TYPES = {
       { key: 'ram_gb', label: 'RAM', type: 'number', unit: 'GB' },
       { key: 'storage_tb', label: 'Storage', type: 'number', unit: 'TB' },
       { key: 'hypervisor', label: 'Hypervisor', type: 'select', options: ['None', 'VMware ESXi', 'Hyper-V', 'Proxmox', 'Nutanix AHV', 'Other'] },
-      { key: 'cluster', label: 'Cluster', type: 'text' },
+      { key: 'cluster', label: 'Cluster', type: 'text', placeholder: 'free text – or assign the server to a cluster object' },
       { key: 'oob_ip', label: 'iDRAC / iLO IP', type: 'text' },
+    ],
+  },
+  cluster: {
+    label: 'Cluster',
+    plural: 'Clusters',
+    slug: 'clusters',
+    short: 'CL',
+    category: 'compute',
+    hint: 'Hypervisor or failover cluster – hosts, storage and VMs are assigned to it',
+    example: 'bie-hvcl01',
+    rackHeight: 1,
+    physical: false,
+    color: '#2f54eb',
+    fields: [
+      {
+        key: 'kind',
+        label: 'Kind',
+        type: 'select',
+        options: ['Hyper-V failover cluster', 'Azure Local (Azure Stack HCI)', 'VMware vSphere', 'Nutanix', 'Proxmox', 'HPE VM Essentials', 'Other'],
+      },
+      { key: 'storage_kind', label: 'Storage', type: 'select', options: ['Storage Spaces Direct (S2D)', 'vSAN', 'SAN (iSCSI / FC)', 'NAS (SMB / NFS)', 'Other'] },
+      { key: 'management', label: 'Management', type: 'text', placeholder: 'e.g. SCVMM, vCenter, Windows Admin Center' },
+      { key: 'version', label: 'Version', type: 'text' },
+      { key: 'environment', label: 'Environment', type: 'select', options: ['Production', 'Test', 'Development', 'Disaster recovery'] },
     ],
   },
   storage: {
@@ -605,6 +629,10 @@ export const RELATION_TYPES = {
   depends_on: { label: 'Depends on', inverse: 'Required by' },
   redundant_with: { label: 'Redundant with', inverse: 'Redundant with' },
   powered_by: { label: 'Powered by', inverse: 'Powers' },
+  /** host → cluster */
+  member_of: { label: 'Member of', inverse: 'Has member' },
+  /** cluster → storage */
+  uses_storage: { label: 'Uses storage', inverse: 'Storage for' },
 } as const;
 export type RelationType = keyof typeof RELATION_TYPES;
 export const RELATION_TYPE_KEYS = Object.keys(RELATION_TYPES) as RelationType[];

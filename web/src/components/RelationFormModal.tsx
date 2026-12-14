@@ -22,6 +22,8 @@ function suggest(type: AssetType): { relation: RelationType; targetType?: AssetT
       return { relation: 'uplink', targetType: 'switch' };
     case 'vm':
       return { relation: 'runs_on', targetType: 'server' };
+    case 'cluster':
+      return { relation: 'uses_storage', targetType: 'storage' };
     case 'server':
     case 'storage':
     case 'backup_appliance':

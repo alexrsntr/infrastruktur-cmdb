@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { App, Button, Card, Col, Dropdown, Empty, Result, Row, Skeleton, Tabs, Tag, Tooltip, Typography, type MenuProps } from 'antd';
+import { App, Button, Card, Col, Dropdown, Empty, Result, Row, Skeleton, Space, Tabs, Tag, Tooltip, Typography, type MenuProps } from 'antd';
 import {
   QrcodeOutlined,
   ArrowLeftOutlined,
@@ -43,6 +43,7 @@ import { ExternalRefsCard, MonitoringTag } from '../components/ExternalRefsCard'
 import { WarrantyDate } from '../components/Tags';
 import { StatusDot, TypeIcon } from '../components/Simple';
 import { VmSourcesCard } from '../components/VmSourcesCard';
+import { ClusterCard } from '../components/ClusterCard';
 
 /** label/value rows of the About card – only filled values unless `all` */
 function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
@@ -180,8 +181,22 @@ export function AssetPage() {
   type FactRow = [string, unknown, React.ReactNode?];
   const passive = isPassiveType(a.type);
   const typeFieldList = types.fields(a.type);
+  // a host that is a member of a cluster object (a VM that runs on one) shows the cluster instead of the free text
+  const clusters = a.relations.filter((r) => r.direction === 'out' && r.other_type === 'cluster' && (r.relation === 'member_of' || r.relation === 'runs_on'));
   const fieldRow = (f: (typeof typeFieldList)[number]): FactRow => {
     const v = a.attributes?.[f.key];
+    if (f.key === 'cluster' && clusters.length)
+      return [
+        f.label,
+        clusters[0].other_name,
+        <Space size={8} wrap>
+          {clusters.map((c) => (
+            <Link key={c.id} to={`/assets/${c.other_id}`}>
+              {c.other_name}
+            </Link>
+          ))}
+        </Space>,
+      ];
     if (f.type === 'date' && typeof v === 'string' && v) return [f.label, v, fmtDate(v)];
     return [f.label, v, typeof v === 'boolean' ? (v ? 'Yes' : 'No') : f.unit && filled(v) ? `${v} ${f.unit}` : (v as React.ReactNode)];
   };
@@ -291,6 +306,7 @@ export function AssetPage() {
               </Button>
             </Card>
 
+            {a.type === 'cluster' && <ClusterCard asset={a} />}
             <Card title="Location">
               <Facts rows={locationRows} />
               {a.floor_id && (

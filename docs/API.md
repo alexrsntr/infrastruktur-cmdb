@@ -86,7 +86,7 @@ Device fields (`POST`/`PUT`):
 }
 ```
 
-Types: `switch`, `router`, `firewall`, `access_point`, `wlan_controller`, `server`, `storage`, `backup_appliance`, `vm`, `ups`,
+Types: `switch`, `router`, `firewall`, `access_point`, `wlan_controller`, `server`, `cluster`, `storage`, `backup_appliance`, `vm`, `ups`,
 `pdu`, `ot_device`, `printer`, `camera`, `cabling`, `other`. The allowed `attributes` per type are in
 `shared/model.ts` (`ASSET_TYPES`) plus the fields an administrator added (`GET /api/asset-types`); unknown
 attributes are dropped.
@@ -122,8 +122,14 @@ attributes are dropped.
 | DELETE | `/api/applications/{id}/assets/{assetId}` | asset.write | |
 | GET | `/api/assets/{id}/impact` | read | Devices and applications that fail with this device |
 
-The impact analysis follows the relations `uplink`, `runs_on`, `powered_by` and `depends_on` (the
+The impact analysis follows the relations `uplink`, `runs_on`, `powered_by`, `depends_on` and `uses_storage` (the
 source depends on the target) recursively. Redundancy partners (`redundant_with`) are listed separately.
+
+**Clusters** (`type: "cluster"`, logical, never in a rack): a host is `member_of` exactly one cluster
+(`POST /api/relations` `{ "source_id": host, "target_id": cluster, "relation": "member_of" }`, 409 if it already
+belongs to another one), the cluster `uses_storage` its SAN / NAS (source = cluster), VMs `runs_on` the cluster.
+`member_of` is not part of the impact analysis – one failing host does not take the cluster down; a failing storage
+does (cluster and its VMs).
 
 `licensed` says whether the application needs a license, `license_valid_until` (`YYYY-MM-DD`) is the last day
 the license is valid; leave it empty for a perpetual license. Without `licensed` the application counts as licensed

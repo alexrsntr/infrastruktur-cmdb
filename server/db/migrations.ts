@@ -28,6 +28,7 @@ import { applicationLicenseMigration } from './migrations/025_application_licens
 import { plantReferenceSyncMigration } from './migrations/026_plant_reference_sync';
 import { vmInventoryMigration } from './migrations/027_vm_inventory';
 import { backupApplianceMigration } from './migrations/028_backup_appliance';
+import { clustersMigration } from './migrations/029_clusters';
 
 export interface Migration {
   id: string;
@@ -246,4 +247,5 @@ export const migrations: Migration[] = [
   plantReferenceSyncMigration,
   vmInventoryMigration,
   backupApplianceMigration,
+  clustersMigration,
 ];
