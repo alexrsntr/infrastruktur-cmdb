@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
+import type { VmCertInfo } from '../../shared/vms';
 
 /** Minimal HTTP client for the VM connectors – replaceable in tests (no network there). */
 export interface HttpRequest {
@@ -28,13 +30,12 @@ export const defaultHttp: HttpClient = (req) =>
   new Promise((resolve, reject) => {
     const url = new URL(req.url);
     const lib = url.protocol === 'http:' ? http : https;
-    const ca = req.ca?.trim() ? [...tls.rootCertificates, req.ca] : undefined;
     const r = lib.request(
       url,
       {
         method: req.method ?? 'GET',
         headers: { accept: 'application/json', 'user-agent': 'infrastruktur-cmdb', ...req.headers },
-        ...(ca ? { ca } : {}),
+        ...(url.protocol === 'https:' ? tlsTrustOptions(req.ca) : {}),
         timeout: req.timeoutMs ?? 30_000,
       },
       (res) => {
@@ -61,6 +62,40 @@ export const defaultHttp: HttpClient = (req) =>
     if (req.body) r.write(req.body);
     r.end();
   });
+
+/**
+ * TLS options for a source: the public root certificates plus the certificates stored with the source.
+ * allowPartialTrustChain: a stored intermediate CA (or the server certificate itself, taken over with
+ * "Trust this certificate") is enough – the root CA is not needed. Host name and expiry are still checked.
+ * verify = false accepts any certificate (Active Directory only, chosen explicitly).
+ */
+export function tlsTrustOptions(caPem?: string | null, verify = true): { rejectUnauthorized: boolean; ca?: string[]; allowPartialTrustChain?: boolean } {
+  return {
+    rejectUnauthorized: verify,
+    ...(caPem?.trim() ? { ca: [...tls.rootCertificates, caPem], allowPartialTrustChain: true } : {}),
+  };
+}
+
+/** The certificates of a PEM text (several blocks allowed) – unreadable blocks are skipped */
+export function certInfos(pem: string | null | undefined): VmCertInfo[] {
+  const blocks = (pem ?? '').match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+  const out: VmCertInfo[] = [];
+  for (const b of blocks) {
+    try {
+      const c = new crypto.X509Certificate(b);
+      out.push({ subject: cnOf(c.subject), issuer: cnOf(c.issuer), validTo: c.validTo, fingerprint: c.fingerprint256, isCa: c.ca });
+    } catch {
+      /* not a certificate */
+    }
+  }
+  return out;
+}
+
+/** "C=DE\nO=Example\nCN=Example Sub CA 1" → "Example Sub CA 1" */
+function cnOf(dn: string): string | null {
+  const cn = dn.split(/\n|,\s*/).find((p) => p.startsWith('CN='));
+  return cn ? cn.slice(3) : dn.split(/\n/).pop() ?? null;
+}
 
 /** A failed request with the step it belongs to and a hint what to do */
 export class VmSourceError extends Error {

@@ -4,9 +4,9 @@ import type { Express } from 'express';
 import type { Pool } from 'pg';
 import type { Config } from '../server/config';
 import type { LdapClientLike } from '../server/discovery/ad';
-import { ouPath } from '../server/vms/connectors/ad';
+import { ldapHint, ouPath } from '../server/vms/connectors/ad';
 import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
-import type { HttpRequest, HttpResponse } from '../server/vms/http';
+import { tlsTrustOptions, type HttpRequest, type HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
 import { runDueVmSources } from '../server/vms/service';
 import { MergeContext, mergeFindings } from '../server/vms/merge';
@@ -161,7 +161,22 @@ async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
   return ok({ error: `unexpected ${req.method ?? 'GET'} ${req.url}` }, 404);
 }
 
-const probe: NetProbe & { fail?: 'dns' | 'tcp' | 'tls' } = {
+/** a small CA certificate (test only) */
+const TEST_CA = `-----BEGIN CERTIFICATE-----
+MIIBiTCCAS+gAwIBAgIUeVWHgCiza1lkV7P/RkNR+Nsh8pUwCgYIKoZIzj0EAwIw
+GjEYMBYGA1UEAwwPRXhhbXBsZSBUZXN0IENBMB4XDTI2MTIxNDEwMjAxM1oXDTM2
+MTIxMTEwMjAxM1owGjEYMBYGA1UEAwwPRXhhbXBsZSBUZXN0IENBMFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAE4CtTGuD1ZEMlMUOOpUUmLQdJpgZv3j9PuDfEx1vk
+Mv1ZmbQtTOt+JOFLyyIqnGk2U5RBOQwyhrP22Qt2O188FqNTMFEwHQYDVR0OBBYE
+FKnW8x9Fk6mEa+Olwe+7fK5iCUBgMB8GA1UdIwQYMBaAFKnW8x9Fk6mEa+Olwe+7
+fK5iCUBgMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIhALgZRnLi
+UA3VKO6uegX2SI2awkd3WcSkM+RpfsbuepYyAiBjHJ7VLQC7ighmpAUYZ6N8fFpB
+Q5oLqnRyFZlJpBzTfg==
+-----END CERTIFICATE-----
+`;
+const TEST_CA_FP = 'D5:D8:9A:ED:BA:3D:18:1D:77:94:5D:AB:4D:E9:2B:2A:CA:A3:75:16:DF:75:B9:33:0B:D0:59:22:EA:4C:A0:D4';
+
+const probe: NetProbe & { fail?: 'dns' | 'tcp' | 'tls' | 'altname' } = {
   async dns(host) {
     if (probe.fail === 'dns') throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
     return ['10.0.0.10'];
@@ -169,9 +184,16 @@ const probe: NetProbe & { fail?: 'dns' | 'tcp' | 'tls' } = {
   async tcp(host, port) {
     if (probe.fail === 'tcp') throw Object.assign(new Error(`connect ETIMEDOUT ${host}:${port}`), { code: 'ETIMEDOUT' });
   },
-  async tls() {
-    if (probe.fail === 'tls') return { authorized: false, error: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', subject: 'dc01.corp.example.com', issuer: 'Corp Issuing CA', validTo: 'Dec 31 2027' };
-    return { authorized: true, error: null, subject: 'server', issuer: 'Public CA', validTo: 'Dec 31 2027' };
+  async tls(_host, _port, ca) {
+    const chain = [
+      { subject: 'dc01.corp.example.com', issuer: 'Example Test CA', validTo: 'Dec 31 2027', fingerprint: 'AA:BB', isCa: false, pem: '-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----\n' },
+      { subject: 'Example Test CA', issuer: 'Example Test CA', validTo: 'Dec 11 2036', fingerprint: TEST_CA_FP, isCa: true, pem: TEST_CA },
+    ];
+    if (probe.fail === 'altname') return { authorized: false, error: 'ERR_TLS_CERT_ALTNAME_INVALID', subject: 'other.example.com', issuer: 'Example Test CA', validTo: 'Dec 31 2027', chain };
+    // trusted once the CA was taken over
+    if (probe.fail === 'tls' && !ca?.includes(TEST_CA.slice(30, 80)))
+      return { authorized: false, error: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', subject: 'dc01.corp.example.com', issuer: 'Example Test CA', validTo: 'Dec 31 2027', chain };
+    return { authorized: true, error: null, subject: 'server', issuer: 'Public CA', validTo: 'Dec 31 2027', chain };
   },
 };
 
@@ -275,8 +297,7 @@ describe('sources', () => {
     await admin.post('/api/vm-sources', { ...adSource('bad', 'x'), config: { url: 'http://dc', baseDn: 'x', bindDn: 'y' } }).expect(400);
     await admin.post('/api/vm-sources', { name: 'x', kind: 'azure', config: { auth: 'client_secret' } }).expect(400);
     await admin.post('/api/vm-sources', { name: 'x', kind: 'manageengine', config: { variant: 'cloud', baseUrl: 'https://me.example.eu' } }).expect(400);
-    // credentials are never sent unencrypted
-    await admin.post('/api/vm-sources', { ...adSource('x', 'DC=x'), config: { ...adSource('x', 'DC=x').config, url: 'ldap://dc01.corp.example.com' } }).expect(400);
+    // HTTP APIs: credentials are never sent unencrypted (plain LDAP is a deliberate choice, see below)
     await admin.post('/api/vm-sources', { ...rubrikSource, name: 'x', config: { ...rubrikSource.config, url: 'http://acme.my.rubrik.com' } }).expect(400);
     const s = (await admin.post('/api/vm-sources', adSource('corp.example.com', 'DC=corp,DC=example,DC=com')).expect(201)).body as VmSource;
     expect(s.secrets_set).toEqual(['bindPassword']);
@@ -507,7 +528,7 @@ describe('failures and troubleshooting', () => {
 
     probe.fail = 'tls';
     const untrusted = await check(adSource('x', 'DC=corp,DC=example,DC=com'));
-    expect(untrusted.steps.find((s: { key: string }) => s.key === 'tls')).toMatchObject({ status: 'failed', hint: expect.stringContaining('internal CA') });
+    expect(untrusted.steps.find((s: { key: string }) => s.key === 'tls')).toMatchObject({ status: 'failed', hint: expect.stringContaining('Trust this certificate') });
     expect(untrusted.steps.find((s: { key: string }) => s.key === 'auth').status).toBe('skipped');
     probe.fail = 'tcp';
     const blocked = await check(azureSource);
@@ -618,6 +639,77 @@ describe('review fixes', () => {
     const s = (await viewer.get('/api/vms?summary=true').expect(200)).body as VmListResponse;
     expect(s.items).toEqual([]);
     expect(s.counts.all).toBeGreaterThan(0);
+  });
+});
+
+describe('Active Directory without exporting a certificate', () => {
+  const ad = (config: Record<string, unknown>) => ({ ...adSource('x', 'DC=corp,DC=example,DC=com'), config: { ...adSource('x', 'DC=corp,DC=example,DC=com').config, ...config } });
+  const step = (r: { steps: { key: string; status: string; hint: string | null; detail: string }[] }, key: string) => r.steps.find((x) => x.key === key)!;
+  const check = (body: object) => admin.post('/api/vm-sources/check', body).expect(200).then((r) => r.body);
+
+  it('offers the certificate the server sends – after "Trust" the connection is checked and works', async () => {
+    probe.fail = 'tls';
+    try {
+      const first = await check(ad({}));
+      expect(first.ok).toBe(false);
+      expect(step(first, 'tls')).toMatchObject({ status: 'failed', hint: expect.stringContaining('Trust this certificate') });
+      expect(step(first, 'tls').detail).toContain('Chain: dc01.corp.example.com ← Example Test CA');
+      expect(first.trustOffer).toMatchObject({ subject: 'Example Test CA', fingerprint: TEST_CA_FP, isCa: true });
+      expect(first.trustOffer.pem).toContain('BEGIN CERTIFICATE');
+      // the form takes the PEM over and checks again
+      const second = await check(ad({ caPem: first.trustOffer.pem }));
+      expect(second.ok).toBe(true);
+      expect(second.trustOffer ?? null).toBeNull();
+      // stored with the source; the API shows what is trusted
+      const saved = (await admin.post('/api/vm-sources', { ...ad({ caPem: first.trustOffer.pem }), name: 'Trusted DC' }).expect(201)).body as VmSource;
+      expect(saved.ca_info).toEqual([expect.objectContaining({ subject: 'Example Test CA', fingerprint: TEST_CA_FP, isCa: true })]);
+      await admin.del(`/api/vm-sources/${saved.id}`).expect(204);
+    } finally {
+      probe.fail = undefined;
+    }
+  });
+
+  it('a wrong host name is never "fixed" by trusting', async () => {
+    probe.fail = 'altname';
+    try {
+      const r = await check(ad({}));
+      expect(step(r, 'tls').status).toBe('failed');
+      expect(r.trustOffer ?? null).toBeNull();
+    } finally {
+      probe.fail = undefined;
+    }
+  });
+
+  it('LDAPS without checking the certificate: warning, but it works', async () => {
+    probe.fail = 'tls';
+    try {
+      const r = await check(ad({ tlsVerify: false }));
+      expect(step(r, 'tls')).toMatchObject({ status: 'warn', detail: expect.stringContaining('not checked') });
+      expect(step(r, 'auth').status).toBe('ok');
+      expect(r.ok).toBe(true);
+      expect(r.trustOffer).toMatchObject({ fingerprint: TEST_CA_FP });
+    } finally {
+      probe.fail = undefined;
+    }
+  });
+
+  it('plain LDAP on 389: allowed, with a clear warning', async () => {
+    const r = await check(ad({ url: 'ldap://dc01.corp.example.com' }));
+    expect(r.target).toBe('dc01.corp.example.com:389');
+    expect(step(r, 'tls')).toMatchObject({ status: 'warn', detail: expect.stringContaining('clear text') });
+    expect(step(r, 'auth').status).toBe('ok');
+    const s = (await admin.post('/api/vm-sources', { ...ad({ url: 'ldap://dc01.corp.example.com:389' }), name: 'Plain LDAP' }).expect(201)).body as VmSource;
+    expect((s.config as { url: string }).url).toBe('ldap://dc01.corp.example.com:389');
+    await admin.del(`/api/vm-sources/${s.id}`).expect(204);
+    // the hint when the domain controller insists on signing
+    expect(ldapHint({ code: 8, name: 'StrongerAuthRequiredError', message: '00002028: LdapErr' })).toContain('ldaps://');
+  });
+
+  it('the TLS options trust a stored intermediate or server certificate without its root', () => {
+    expect(tlsTrustOptions(TEST_CA)).toMatchObject({ rejectUnauthorized: true, allowPartialTrustChain: true });
+    expect(tlsTrustOptions(TEST_CA).ca?.at(-1)).toBe(TEST_CA);
+    expect(tlsTrustOptions(undefined)).toEqual({ rejectUnauthorized: true });
+    expect(tlsTrustOptions(undefined, false)).toEqual({ rejectUnauthorized: false });
   });
 });
 

@@ -58,7 +58,11 @@ Das VM-Inventar ist auf `main`, also im Image **`ghcr.io/alexrsntr/infrastruktur
   - Die VNet-Integration braucht eine Route ins Firmennetz (VPN / ExpressRoute).
   - Die NSG bzw. Firewall muss das Integrations-Subnetz zu den Zielen freigeben (636 bzw. 8383).
   - Die VNet-DNS-Server müssen die On-Prem-Namen auflösen.
-- **Zertifikat nicht vertrauenswürdig**: Das CA-Zertifikat (PEM) der internen CA in die Quelle einfügen.
+- **Zertifikat nicht vertrauenswürdig** (interne CA):
+  - In **Check connection** auf **Trust this certificate** klicken. Die CMDB übernimmt die CA, die der Server mitschickt.
+  - Danach ist die Verbindung verschlüsselt und geprüft, ohne Export.
+  - Alternativ für AD: *Do not check the certificate* (verschlüsselt, ungeprüft) oder `ldap://…:389` (unverschlüsselt).
+    Beide Wege zeigen eine Warnung.
   Das gilt auch, wenn eine Firewall TLS aufbricht.
 - **Rubrik / Zoho-Cloud nicht erreichbar**: ausgehendes HTTPS ins Internet freigeben (Firewall-FQDN-Regeln).
 

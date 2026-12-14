@@ -28,7 +28,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { ApiOutlined, CheckCircleOutlined, DeleteOutlined, DownOutlined, EditOutlined, HistoryOutlined, PlayCircleOutlined, PlusOutlined, SyncOutlined, UndoOutlined, WarningFilled } from '@ant-design/icons';
+import { ApiOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DeleteOutlined, DownOutlined, EditOutlined, HistoryOutlined, PlayCircleOutlined, PlusOutlined, SyncOutlined, UndoOutlined, WarningFilled } from '@ant-design/icons';
 import {
   RUBRIK_OBJECT_TYPE_META,
   RUBRIK_OBJECT_TYPES,
@@ -40,6 +40,7 @@ import {
   VM_SOURCE_KIND_META,
   VM_SOURCE_KINDS,
   type VmCategory,
+  type VmCertInfo,
   type VmCheckResult,
   type VmObservation,
   type VmRun,
@@ -232,8 +233,10 @@ function Sources() {
 function sourceSummary(s: VmSource): string {
   const c = s.config as unknown as Record<string, unknown>;
   switch (s.kind) {
-    case 'ad':
-      return `${String(c.url ?? '')} · ${String(c.baseDn ?? '')}`;
+    case 'ad': {
+      const security = /^ldap:\/\//i.test(String(c.url ?? '')) ? ' · ⚠ unencrypted' : c.tlsVerify === false ? ' · ⚠ certificate not checked' : s.ca_info?.length ? ' · trusted certificate' : '';
+      return `${String(c.url ?? '')} · ${String(c.baseDn ?? '')}${security}`;
+    }
     case 'azure':
       return `Resource Graph · ${c.auth === 'client_secret' ? 'app registration' : 'managed identity (no password)'} · ${[c.includeArc && 'Arc', c.includeAzureVms && 'Azure VMs'].filter(Boolean).join(' + ')}`;
     case 'manageengine':
@@ -300,10 +303,15 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
   const isSet = (k: string) => !!s?.secrets_set.includes(k as never);
   const variant = Form.useWatch(['config', 'variant'], form) ?? 'cloud';
   const auth = Form.useWatch(['config', 'auth'], form) ?? 'managed_identity';
+  const adUrl = (Form.useWatch(['config', 'url'], form) as string | undefined) ?? '';
+  const tlsVerify = Form.useWatch(['config', 'tlsVerify'], form) !== false;
+  const caPem = (Form.useWatch(['config', 'caPem'], form) as string | undefined) ?? '';
+  // certificates of the source as stored, plus the one taken over with "Trust this certificate"
+  const [trusted, setTrusted] = useState<VmCertInfo[]>(s?.ca_info ?? []);
 
   const initial = useMemo(() => {
     const defaults: Record<VmSourceKind, Record<string, unknown>> = {
-      ad: { url: 'ldaps://', baseDn: '', bindDn: '', serversOnly: true },
+      ad: { url: 'ldaps://', baseDn: '', bindDn: '', serversOnly: true, tlsVerify: true },
       azure: { auth: 'managed_identity', includeArc: true, includeAzureVms: true, subscriptions: [] },
       manageengine: { variant: 'cloud', product: 'endpoint_central', baseUrl: 'https://endpointcentral.manageengine.eu', accountsUrl: 'https://accounts.zoho.eu', patchStatus: true },
       rubrik: { url: 'https://', objectTypes: ['vsphere', 'hyperv', 'azure', 'gcp'] },
@@ -360,10 +368,57 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
       <Input.Password autoComplete="new-password" placeholder={isSet(name) ? SECRET_PLACEHOLDER : undefined} />
     </Form.Item>
   );
+  /** "Trust this certificate": take over the certificate the server sent and check again */
+  const trust = (offer: NonNullable<VmCheckResult['trustOffer']>) => {
+    const current = ((form.getFieldValue(['config', 'caPem']) as string | undefined) ?? '').trim();
+    form.setFieldValue(['config', 'caPem'], `${current ? `${current}\n` : ''}${offer.pem}`);
+    if (kind === 'ad') form.setFieldValue(['config', 'tlsVerify'], true);
+    setTrusted((t) => [...t.filter((x) => x.fingerprint !== offer.fingerprint), offer]);
+    setCheck(null);
+    setTimeout(runCheck, 50);
+  };
+  const removeTrusted = () => {
+    form.setFieldValue(['config', 'caPem'], '');
+    setTrusted([]);
+    setCheck(null);
+  };
   const caField = (
-    <Form.Item name={['config', 'caPem']} label="CA certificate (PEM, optional)" extra="Only for a certificate of an internal CA, or when a firewall / proxy inspects TLS. The TLS check stays switched on.">
-      <Input.TextArea rows={3} placeholder="-----BEGIN CERTIFICATE-----" style={{ fontFamily: 'monospace', fontSize: 12 }} />
-    </Form.Item>
+    <>
+      {!!caPem.trim() && trusted.length > 0 && (
+        <Alert
+          type="success"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`Trusted certificate${trusted.length > 1 ? 's' : ''}`}
+          description={
+            <div style={{ fontSize: 13 }}>
+              {trusted.map((c) => (
+                <div key={c.fingerprint}>
+                  <strong>{c.subject ?? 'certificate'}</strong>
+                  {c.issuer && c.issuer !== c.subject ? ` · issued by ${c.issuer}` : ''}
+                  {c.validTo ? ` · valid until ${c.validTo}` : ''}
+                  <div className="muted mono" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                    SHA-256 {c.fingerprint}
+                  </div>
+                </div>
+              ))}
+            </div>
+          }
+          action={
+            <Button size="small" onClick={removeTrusted}>
+              Remove
+            </Button>
+          }
+        />
+      )}
+      <Form.Item
+        name={['config', 'caPem']}
+        label="Trusted certificates (PEM, optional)"
+        extra="Easiest: “Check connection” → “Trust this certificate”. Or paste your CA certificate(s) – several PEM blocks one after the other are fine. The TLS check stays switched on."
+      >
+        <Input.TextArea rows={3} placeholder="-----BEGIN CERTIFICATE-----" style={{ fontFamily: 'monospace', fontSize: 12 }} />
+      </Form.Item>
+    </>
   );
 
   return (
@@ -412,7 +467,12 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
 
         {kind === 'ad' && (
           <>
-            <Form.Item name={['config', 'url']} label="Domain controller" rules={[{ required: true, pattern: /^ldaps:\/\/[^\s/]+(:\d+)?\/?$/i, message: 'ldaps://… – e.g. ldaps://dc01.corp.example.com:636' }]}>
+            <Form.Item
+              name={['config', 'url']}
+              label="Domain controller"
+              rules={[{ required: true, pattern: /^ldaps?:\/\/[^\s/]+(:\d+)?\/?$/i, message: 'e.g. ldaps://dc01.corp.example.com:636 or ldap://dc01.corp.example.com:389' }]}
+              extra="ldaps:// (636, encrypted – recommended) or ldap:// (389, unencrypted)"
+            >
               <Input placeholder="ldaps://dc01.corp.example.com:636" />
             </Form.Item>
             <Row gutter={16}>
@@ -431,7 +491,17 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
             <Form.Item name={['config', 'serversOnly']} valuePropName="checked">
               <Checkbox>Only computers with a server operating system</Checkbox>
             </Form.Item>
-            {caField}
+            {/^ldap:\/\//i.test(adUrl) ? (
+              <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="Unencrypted: the password of the service account is sent in clear text" description="Prefer ldaps:// – with “Check connection” → “Trust this certificate” no certificate has to be exported. Many domain controllers refuse this sign-in anyway (LDAP signing)." />
+            ) : (
+              <>
+                <Form.Item name={['config', 'tlsVerify']} valuePropName="checked" getValueProps={(v) => ({ checked: v === false })} normalize={(checked: boolean) => !checked}>
+                  <Checkbox>Do not check the certificate (encrypted, but not verified – not recommended)</Checkbox>
+                </Form.Item>
+                {!tlsVerify && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="Any certificate is accepted – someone in between could pretend to be the domain controller and read the password." />}
+                {tlsVerify && caField}
+              </>
+            )}
           </>
         )}
 
@@ -562,14 +632,14 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
         )}
       </Form>
       {checkError && <Alert type="error" showIcon message={checkError} style={{ marginTop: 8 }} />}
-      {check && <CheckResultView result={check} />}
+      {check && <CheckResultView result={check} onTrust={trust} />}
     </Modal>
   );
 }
 
 const STEP_TAG = { ok: ['success', 'OK'], warn: ['warning', 'Warning'], failed: ['error', 'Failed'], skipped: ['default', 'Skipped'] } as const;
 
-export function CheckResultView({ result }: { result: VmCheckResult }) {
+export function CheckResultView({ result, onTrust }: { result: VmCheckResult; onTrust?: (offer: NonNullable<VmCheckResult['trustOffer']>) => void }) {
   return (
     <Card size="small" style={{ marginTop: 12 }} title={result.ok ? 'Connection works' : 'Connection does not work yet'} extra={result.target && <Typography.Text type="secondary">{result.target}</Typography.Text>}>
       {result.steps.map((st) => (
@@ -588,6 +658,27 @@ export function CheckResultView({ result }: { result: VmCheckResult }) {
           )}
         </div>
       ))}
+      {result.trustOffer && onTrust && (
+        <div style={{ border: '1px solid var(--cmdb-border)', borderRadius: 10, padding: 12, marginTop: 4, background: 'var(--cmdb-surface)' }}>
+          <div style={{ fontWeight: 650, marginBottom: 4 }}>The server presents this {result.trustOffer.isCa ? 'CA' : 'certificate'}:</div>
+          <div style={{ fontSize: 13.5 }}>
+            <strong>{result.trustOffer.subject ?? 'certificate'}</strong>
+            {result.trustOffer.issuer && result.trustOffer.issuer !== result.trustOffer.subject ? ` · issued by ${result.trustOffer.issuer}` : ''}
+            {result.trustOffer.validTo ? ` · valid until ${result.trustOffer.validTo}` : ''}
+          </div>
+          <div className="muted mono" style={{ fontSize: 11.5, wordBreak: 'break-all', margin: '2px 0 8px' }}>
+            SHA-256 {result.trustOffer.fingerprint}
+          </div>
+          <Space wrap>
+            <Button type="primary" icon={<SafetyCertificateOutlined />} onClick={() => onTrust(result.trustOffer!)}>
+              Trust this certificate
+            </Button>
+            <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+              Compare the fingerprint with your CA if in doubt. From then on the connection is encrypted and checked; the host name is still verified.
+            </Typography.Text>
+          </Space>
+        </div>
+      )}
     </Card>
   );
 }

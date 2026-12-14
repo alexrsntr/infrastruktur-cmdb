@@ -32,6 +32,7 @@ import { optUuid, reqText } from '../lib/schemas';
 import { hasPlantAccess, isUnscoped } from '../lib/scope';
 import { encryptSecret } from '../lib/secrets';
 import { checkVmSource } from '../vms/check';
+import { certInfos } from '../vms/http';
 import { createVm, fillEmpty, MergeContext, reevaluateObservation } from '../vms/merge';
 import { ingestFindings, runVmSource, vmSecretsOf, type VmDeps } from '../vms/service';
 import { loadVmSettings, VM_SETTINGS_KEY, vmSettingsSchema } from '../vms/settings';
@@ -47,11 +48,12 @@ const httpsUrl = z
 
 const configSchemas: Record<VmSourceKind, z.ZodType<Record<string, unknown>>> = {
   ad: z.object({
-    url: z.string().trim().regex(/^ldaps:\/\/[^\s/]+(:\d+)?\/?$/i, 'Expected ldaps://dc01.example.local:636 (the password is never sent unencrypted)'),
+    url: z.string().trim().regex(/^ldaps?:\/\/[^\s/]+(:\d+)?\/?$/i, 'Expected ldaps://dc01.example.local:636 (or ldap://dc01.example.local:389 – unencrypted)'),
     baseDn: reqText(500),
     bindDn: reqText(500),
     serversOnly: z.boolean().default(true),
     caPem: pem,
+    tlsVerify: z.boolean().default(true),
   }),
   azure: z
     .object({
@@ -112,7 +114,8 @@ function sourceDto(config: Config, row: Record<string, unknown>): VmSource {
   } catch {
     set = [];
   }
-  return { ...(rest as unknown as VmSource), secrets_set: set };
+  const caPem = ((rest.config ?? {}) as { caPem?: string }).caPem;
+  return { ...(rest as unknown as VmSource), secrets_set: set, ca_info: certInfos(caPem) };
 }
 
 function applySecretChanges(current: VmSourceSecrets, input: z.infer<typeof sourceSchema>['secrets']): VmSourceSecrets {

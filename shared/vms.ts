@@ -17,14 +17,16 @@ export const VM_SOURCE_KIND_META: Record<VmSourceKind, { label: string; descript
 };
 
 export interface AdVmConfig {
-  /** ldaps://dc01.example.local:636 */
+  /** ldaps://dc01.example.local:636 (recommended) or ldap://dc01.example.local:389 (unencrypted) */
   url: string;
   baseDn: string;
   bindDn: string;
   /** Only computers with a server operating system */
   serversOnly: boolean;
-  /** PEM of an internal CA that signed the domain controller certificate */
+  /** trusted certificates (PEM): an internal CA, or the certificate taken over with "Trust this certificate" */
   caPem?: string;
+  /** false: accept any certificate (encrypted, but not verified – not recommended) */
+  tlsVerify?: boolean;
 }
 
 export interface AzureVmConfig {
@@ -101,6 +103,8 @@ export interface VmSource {
   schedule_hours: number;
   config: VmSourceConfig;
   secrets_set: (keyof VmSourceSecrets)[];
+  /** certificates stored in config.caPem */
+  ca_info: VmCertInfo[];
   last_run_at: string | null;
   last_status: string | null;
   created_at: string;
@@ -388,6 +392,16 @@ export interface VmCheckStep {
   hint: string | null;
 }
 
+/** A certificate as shown to people (and offered for "Trust this certificate") */
+export interface VmCertInfo {
+  subject: string | null;
+  issuer: string | null;
+  validTo: string | null;
+  /** SHA-256, hex with colons */
+  fingerprint: string;
+  isCa: boolean;
+}
+
 export interface VmCheckResult {
   ok: boolean;
   target: string | null;
@@ -395,4 +409,6 @@ export interface VmCheckResult {
   /** first names of the test query */
   sample: string[];
   count: number;
+  /** the server's certificate is not trusted: this one (top of the chain the server sent) can be trusted with one click */
+  trustOffer?: (VmCertInfo & { pem: string }) | null;
 }

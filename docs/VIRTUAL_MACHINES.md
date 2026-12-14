@@ -49,11 +49,17 @@ with a hint what to do when it fails. Nothing is stored by the check.
 ### Active Directory
 
 * A normal domain user is enough (read access to computer objects), e.g. `svc-cmdb-read`.
-* URL `ldaps://<domain controller>:636` (LDAPS only – the password is never sent unencrypted), search base
-  `DC=corp,DC=example,DC=com`, one source per domain.
-* The web app must reach the domain controller on **636/TCP** and resolve its name
+* Search base `DC=corp,DC=example,DC=com`, one source per domain. Tick *Only computers with a server operating
+  system* – otherwise every client of the domain ends up under "Not VMs".
+* The web app must reach the domain controller and resolve its name
   (in Azure: VNet DNS servers that resolve the on-premises zone, firewall / NSG rule from the integration subnet).
-* Domain controller certificate from an internal CA → paste the CA certificate (PEM) into the source.
+* Three ways to connect – the first one is recommended:
+
+  | URL / setting | Encrypted | Certificate checked | Notes |
+  | --- | --- | --- | --- |
+  | `ldaps://dc:636` + **Trust this certificate** | yes | yes | *Check connection* shows the chain the domain controller sends (e.g. "server ← Sub CA 1"); one click trusts its issuing CA (or the server certificate). No export, no root CA needed; the host name is still checked. Alternatively paste your CA certificate(s) as PEM. |
+  | `ldaps://dc:636` + *Do not check the certificate* | yes | no | anyone in between could pretend to be the domain controller and read the password |
+  | `ldap://dc:389` | **no** | – | the password is sent in clear text; many domain controllers refuse it (LDAP signing policy, error 8 *strongerAuthRequired*) |
 
 ### Azure Arc & Azure VMs
 
@@ -135,7 +141,9 @@ Behind an HTTP proxy (e.g. local test in the company network): start Node.js wit
 | DNS: *cannot be resolved* | name unknown in this network | check the name; Azure: VNet DNS must resolve on-premises names |
 | TCP: *refuses the connection* | wrong port, service down | port 636 / 8383 / 443, service running? |
 | TCP: *no answer* | firewall / NSG / missing VPN route | allow the integration subnet → destination |
-| TLS: *not trusted* | internal CA or TLS inspection | paste the CA certificate (PEM) into the source |
+| TLS: *not trusted* | internal CA or TLS inspection | *Trust this certificate* in the check, or paste the CA certificate(s) (PEM) |
+| TLS: *ERR_TLS_CERT_ALTNAME_INVALID* | the name in the URL is not in the certificate | use the name from the certificate (trusting does not help) |
+| AD: *strongerAuthRequired* (LDAP 8) | the domain controller requires signing | use `ldaps://` |
 | AD sign-in: *Bind DN or password* | wrong account (LDAP 49 / 52e) | full DN or `user@domain`, password |
 | Azure: *No managed identity* | identity off, or running outside Azure | turn on the identity; locally use an app registration |
 | Azure: *no permission* (403) | Reader missing | role assignment (see above) |
