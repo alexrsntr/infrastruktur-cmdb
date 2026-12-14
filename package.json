@@ -35,7 +35,7 @@
     "express-rate-limit": "^8.0.0",
     "express-session": "^1.18.0",
     "helmet": "^8.1.0",
-    "ldapts": "^8.2.0",
+    "ldapts": "^9.3.6",
     "multer": "^2.0.0",
     "net-snmp": "^3.29.2",
     "nodemailer": "^10.3.1",
