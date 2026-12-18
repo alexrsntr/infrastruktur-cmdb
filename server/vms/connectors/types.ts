@@ -18,6 +18,8 @@ export interface CollectOptions {
   deps: VmDeps;
   /** "Check connection": only the first page */
   probe?: boolean;
+  /** names (normalised) of the VMs in the CMDB – sources that read per-VM details only ask for these */
+  vmNames?: Set<string>;
 }
 
 export interface CollectResult {

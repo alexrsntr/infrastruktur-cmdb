@@ -1,4 +1,5 @@
-import type { CheckmkVmConfig, VmFinding } from '../../../shared/vms';
+import { looksLikeVm, normalizeVmName, type CheckmkVmConfig, type VmFinding } from '../../../shared/vms';
+import { detailFacts, readCheckmkDetails } from './checkmkDetails';
 import { defaultHttp, excerpt, networkHint, parseJson, VmSourceError, type HttpResponse } from '../http';
 import { ago, fmtDay, num, str, toIso, type CollectOptions, type CollectResult } from './types';
 import { trimUrl } from './manageengine';
@@ -149,5 +150,72 @@ export async function collectCheckmkVms(cfg: CheckmkVmConfig, opts: CollectOptio
   const hosts = json.value.map((v) => ({ name: v.id ?? v.title, ...(v.extensions ?? {}) }) as Record<string, unknown>);
   if (!hosts.length) warnings.push('Checkmk: no hosts visible – may the automation user see all hosts (role, contact groups)?');
   const found = hosts.map((h) => mapCheckmk(h, opts, cfg.url)).filter((f) => f.name);
+  if (cfg.details !== false && found.length) warnings.push(...(await addDetails(cfg, found, opts)));
   return { found, warnings, partial: !hosts.length };
+}
+
+/** Name of the site in the URL: https://server/mysite → mysite */
+const siteOfUrl = (url: string) => checkmkSite(url).split('/').pop() ?? '';
+
+/** Host (lower case) → site that monitors it, from the setup (with distributed monitoring the hosts are spread over sites) */
+async function readSites(cfg: CheckmkVmConfig, opts: CollectOptions): Promise<Map<string, string> | string> {
+  const http = opts.deps.http ?? defaultHttp;
+  let res: HttpResponse;
+  try {
+    res = await http({
+      url: `${checkmkSite(cfg.url)}/check_mk/api/1.0/domain-types/host_config/collections/all?effective_attributes=true`,
+      ca: cfg.caPem,
+      headers: { authorization: `Bearer ${cfg.username} ${opts.secrets.apiToken}` },
+      timeoutMs: 180_000,
+    });
+  } catch (err) {
+    return (err as Error).message;
+  }
+  if (res.status >= 400) return `HTTP ${res.status} ${excerpt(res.text, 160)}`;
+  let json: HostCollection;
+  try {
+    json = JSON.parse(res.text) as HostCollection;
+  } catch {
+    return 'not JSON';
+  }
+  const sites = new Map<string, string>();
+  for (const v of json.value ?? []) {
+    const ext = (v.extensions ?? {}) as Record<string, Record<string, unknown> | undefined>;
+    const site = str(ext.effective_attributes?.site) ?? str(ext.attributes?.site);
+    const name = str(v.id ?? v.title);
+    if (name && site) sites.set(name.toLowerCase(), site);
+  }
+  return sites;
+}
+
+/**
+ * CPU / RAM (Ø 7 days) and disk space – only for hosts that are VMs (known to the CMDB, VM name pattern or VMware label).
+ * "Check connection" tries one host.
+ */
+async function addDetails(cfg: CheckmkVmConfig, found: VmFinding[], opts: CollectOptions): Promise<string[]> {
+  const warnings: string[] = [];
+  const vms = found.filter((f) => {
+    const key = normalizeVmName(f.name).key;
+    return !!key && (opts.vmNames?.has(key) || looksLikeVm(key, f.virtual, opts.settings));
+  });
+  if (!vms.length) return warnings;
+  const list = opts.probe ? vms.slice(0, 1) : vms.slice(0, 5000);
+  if (vms.length > list.length && !opts.probe) warnings.push(`Checkmk: details only for the first ${list.length} of ${vms.length} VMs`);
+  const sites = await readSites(cfg, opts);
+  const defaultSite = siteOfUrl(cfg.url);
+  if (typeof sites === 'string') warnings.push(`Checkmk: the site of the hosts could not be read from the setup (${sites}) – the 7-day averages are asked at site ${defaultSite}`);
+  const { details, warnings: w } = await readCheckmkDetails(
+    cfg,
+    list.map((f) => ({ name: f.name, site: typeof sites === 'string' ? null : (sites.get(f.name.toLowerCase()) ?? null) })),
+    defaultSite,
+    opts,
+  );
+  warnings.push(...w);
+  for (const f of list) {
+    const d = details.get(f.name.toLowerCase());
+    if (!d) continue;
+    f.facts = [...(f.facts ?? []), ...detailFacts(d)];
+    if (d.ramTotalGb && !f.ram_gb) f.ram_gb = Math.round(d.ramTotalGb);
+  }
+  return warnings;
 }

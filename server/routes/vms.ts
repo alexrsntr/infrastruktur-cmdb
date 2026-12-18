@@ -91,6 +91,7 @@ const configSchemas: Record<VmSourceKind, z.ZodType<Record<string, unknown>>> = 
     url: httpsUrl.refine((u) => /^https:\/\/[^/]+\/[^/\s]+/i.test(u), 'Expected the address of the Checkmk site, e.g. https://monitoring.example.com/mysite'),
     username: reqText(100),
     caPem: pem,
+    details: z.boolean().default(true),
   }),
   push: z.object({ category: z.enum(VM_CATEGORIES).default('other') }),
 };

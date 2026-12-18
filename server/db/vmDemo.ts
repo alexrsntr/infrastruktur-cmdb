@@ -178,6 +178,7 @@ function finding(vm: DemoVm, category: VmCategory, extra: Partial<VmFinding> = {
           ['Services', down ? '1 CRIT' : vm.name.includes('SQL') ? '1 WARN' : 'all OK'],
           ['Folder', `${vm.plant.toLowerCase()}/servers`],
           ['Address', vm.ip ?? vm.name.toLowerCase()],
+          ...demoMetrics(vm),
         ],
         ...extra,
       };
@@ -185,6 +186,23 @@ function finding(vm: DemoVm, category: VmCategory, extra: Partial<VmFinding> = {
     default:
       return { ...base, ...extra };
   }
+}
+
+/** CPU / RAM averages and disk space as the Checkmk source shows them (stable per VM) */
+function demoMetrics(vm: DemoVm): [string, string][] {
+  const h = [...vm.name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7);
+  const ram = vm.ram ?? 8;
+  const cpu = 4 + (h % 38);
+  const mem = 35 + (h % 50);
+  const size = vm.name.includes('SQL') || vm.name.includes('FS') ? 500 : 100;
+  const used = 30 + ((h * 7) % 62);
+  const facts: [string, string][] = [
+    ['CPU Ø 7 days', `${cpu} % · now ${Math.max(1, cpu + (h % 11) - 5)} %`],
+    ['RAM Ø 7 days', `${mem} % · now ${Math.min(99, mem + (h % 9) - 4)} % of ${ram} GB`],
+    [windows(vm.os) ? 'Disk C:/' : 'Disk /', `${Math.round(size * (1 - used / 100))} GB free of ${size} GB (${used} % used)`],
+  ];
+  if (windows(vm.os) && size > 100) facts.push(['Disk D:/', `${Math.round(1000 * (1 - 0.41))} GB free of 1000 GB (41 % used)`]);
+  return facts;
 }
 
 /** Seed VMs (documented by hand before) and new VMs that follow the naming convention */

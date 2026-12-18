@@ -319,7 +319,7 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
       azure: { auth: 'managed_identity', includeArc: true, includeAzureVms: true, subscriptions: [] },
       manageengine: { variant: 'cloud', product: 'endpoint_central', baseUrl: 'https://endpointcentral.manageengine.eu', accountsUrl: 'https://accounts.zoho.eu', patchStatus: true },
       rubrik: { url: 'https://', objectTypes: ['vsphere', 'hyperv', 'azure', 'gcp'] },
-      checkmk: { url: 'https://', username: 'cmdb' },
+      checkmk: { url: 'https://', username: 'cmdb', details: true },
       push: { category: 'other' },
     };
     return {
@@ -647,6 +647,9 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
                 {secret('apiToken', 'Automation secret')}
               </Col>
             </Row>
+            <Form.Item name={['config', 'details']} valuePropName="checked" extra="Per VM: CPU and RAM as the average of the last 7 days (metrics API, Checkmk 2.2 or newer) and the free disk space – a few requests per VM, so a run takes longer.">
+              <Checkbox>Also read CPU, RAM and disk space of the VMs</Checkbox>
+            </Form.Item>
             {caField}
           </>
         )}
