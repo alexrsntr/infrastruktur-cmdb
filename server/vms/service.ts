@@ -25,6 +25,7 @@ import type { CollectResult, VmDeps } from './connectors/types';
 import { networkHint, VmSourceError } from './http';
 import { applyIgnoreRules, emptyStats, MergeContext, mergeFindings, type MergeStats } from './merge';
 import { loadVmSettings } from './settings';
+import { normalizeVmName } from '../../shared/vms';
 
 export type { VmDeps };
 
@@ -47,8 +48,15 @@ export function vmSecretsOf(config: Config, enc: string | null): VmSourceSecrets
 }
 
 /** Asks the source. probe = only the first page ("Check connection"). */
-export async function collectFindings(source: Pick<VmSourceRow, 'kind' | 'config'>, settings: VmSettings, secrets: VmSourceSecrets, deps: VmDeps, probe = false): Promise<CollectResult> {
-  const opts = { settings, secrets, deps, probe };
+export async function collectFindings(
+  source: Pick<VmSourceRow, 'kind' | 'config'>,
+  settings: VmSettings,
+  secrets: VmSourceSecrets,
+  deps: VmDeps,
+  probe = false,
+  vmNames?: Set<string>,
+): Promise<CollectResult> {
+  const opts = { settings, secrets, deps, probe, vmNames };
   switch (source.kind) {
     case 'ad':
       return collectAdVms(source.config as unknown as AdVmConfig, opts);
@@ -132,7 +140,13 @@ export async function runVmSource(pool: Pool, config: Config, sourceId: string, 
   let error: string | null = null;
   try {
     const settings = await loadVmSettings(pool);
-    const result = await collectFindings(source, settings, vmSecretsOf(config, source.secrets_enc), deps);
+    // Checkmk reads CPU / RAM / disk per VM: only for the VMs the CMDB knows (and names that look like VMs)
+    let vmNames: Set<string> | undefined;
+    if (source.kind === 'checkmk') {
+      const { rows } = await pool.query<{ name: string; fqdn: string | null }>(`SELECT name, fqdn FROM asset WHERE type = 'vm' AND status <> 'retired'`);
+      vmNames = new Set(rows.flatMap((r) => [normalizeVmName(r.name).key, normalizeVmName(r.fqdn).key]).filter(Boolean));
+    }
+    const result = await collectFindings(source, settings, vmSecretsOf(config, source.secrets_enc), deps, false, vmNames);
     warnings = [...result.warnings];
     if (result.partial) warnings.push('Incomplete read – VMs that were not reported this time are not marked as missing');
     stats = await merge(pool, source, result.found, !result.partial, warnings);

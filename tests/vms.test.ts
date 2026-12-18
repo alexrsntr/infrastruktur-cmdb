@@ -8,6 +8,7 @@ import { ldapHint, ouPath } from '../server/vms/connectors/ad';
 import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
 import { collectRubrikVms, mapRubrik } from '../server/vms/connectors/rubrik';
 import { checkmkSite, mapCheckmk } from '../server/vms/connectors/checkmk';
+import { curveAverage, diskOf, parsePerfData, ramOf } from '../server/vms/connectors/checkmkDetails';
 import { tlsTrustOptions, type HttpRequest, type HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
 import { applyIgnoreRulesIfChanged, runDueVmSources } from '../server/vms/service';
@@ -79,7 +80,9 @@ const arcMachine = (name: string, extra: Record<string, unknown> = {}, det: Reco
     ...extra,
   },
 });
-const state = { zohoRefresh: 'refresh-ok', azureForbidden: false, cmkOld: false };
+const state = { zohoRefresh: 'refresh-ok', azureForbidden: false, cmkOld: false, cmkNoMetrics: false };
+const CMK_BASE = 'https://cmk.corp.example.com/prod/check_mk/api/1.0';
+const cmkSvc = (description: string, perf_data: string, plugin_output = '') => ({ domainType: 'service', id: description, extensions: { description, perf_data, plugin_output, state: 0 } });
 const CMK_API = 'https://cmk.corp.example.com/prod/check_mk/api/1.0/domain-types/host/collections/all?';
 const cmkHost = (id: string, ext: Record<string, unknown>) => ({ domainType: 'host', id, title: id, links: [], members: {}, extensions: { name: id, has_been_checked: 1, ...ext } });
 
@@ -174,6 +177,39 @@ async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
     }
     if (q.includes('azureNativeVirtualMachines')) return ok({ errors: [{ message: 'Cannot query field "azureNativeVirtualMachines" on type "Query".' }] });
     if (q.includes('gcpNativeGceInstances')) return ok({ data: { gcpNativeGceInstances: { pageInfo: { hasNextPage: false }, edges: [] } } });
+  }
+  if (req.url === `${CMK_BASE}/domain-types/host_config/collections/all?effective_attributes=true`) {
+    if (req.headers?.authorization !== 'Bearer cmdb cmk-secret') return ok({ status: 401 }, 401);
+    return ok({ value: [{ id: 'mucvmsql02.corp.example.com', extensions: { effective_attributes: { site: 'prod' } } }, { id: 'MUCVMMES01', extensions: { attributes: {}, effective_attributes: { site: 'remote1' } } }] });
+  }
+  if (req.url.startsWith(`${CMK_BASE}/objects/host/`)) {
+    const host = decodeURIComponent(req.url.slice(`${CMK_BASE}/objects/host/`.length).split('/')[0]);
+    if (host === 'mucvmsql02.corp.example.com')
+      return ok({
+        value: [
+          cmkSvc('CPU utilization', 'util=23.5;90;95;0;100 user=12;;;;', 'Total CPU: 23.50%'),
+          cmkSvc('Memory', 'mem_used=8998000000;;;0;17179869184 mem_used_percent=52.37;80;90;0;100', 'RAM: 52.37% - 8.38 GiB of 16.0 GiB'),
+          cmkSvc('Filesystem C:/', 'fs_used=46080;;;0;102400 fs_size=102400', 'Used: 45.00% - 45.0 GiB of 100 GiB'),
+          cmkSvc('Filesystem D:/', 'fs_used=153600;;;0;204800 fs_size=204800 fs_used_percent=75'),
+          cmkSvc('Uptime', 'uptime=12345', 'Up since …'),
+        ],
+      });
+    if (host === 'MUCVMMES01') return ok({ value: [cmkSvc('CPU utilization', 'util=80;90;95;0;100'), cmkSvc('Memory', 'mem_used=4294967296;;;0;8589934592')] });
+    if (host === 'mucvmcmk01') return ok({ title: 'Internal Server Error', status: 500 }, 500);
+    return ok({ value: [] });
+  }
+  if (req.url === `${CMK_BASE}/domain-types/metric/actions/get/invoke`) {
+    if (state.cmkNoMetrics) return ok({ title: 'Not Found', status: 404 }, 404);
+    const b = body as { site: string; host_name: string; metric_id: string; reduce: string; time_range: { start: string } };
+    if (b.reduce !== 'average' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(b.time_range.start)) return ok({ title: 'Bad Request', status: 400 }, 400);
+    const series: Record<string, number[]> = {
+      'prod|mucvmsql02.corp.example.com|util': [10, 20, 30],
+      'prod|mucvmsql02.corp.example.com|mem_used_percent': [60, 70],
+      'remote1|MUCVMMES01|util': [50],
+      'remote1|MUCVMMES01|mem_used': [4294967296, 4294967296],
+    };
+    const data = series[`${b.site}|${b.host_name}|${b.metric_id}`];
+    return ok({ time_range: { start: b.time_range.start }, step: 1800, curves: data ? [{ title: b.metric_id, color: '#000', rrd_data: [...data, null] }] : [] });
   }
   if (req.url.startsWith(CMK_API)) {
     if (req.headers?.authorization !== 'Bearer cmdb cmk-secret') return ok({ title: 'Unauthorized', status: 401, detail: 'Wrong credentials' }, 401);
@@ -1050,5 +1086,78 @@ describe('Checkmk (monitoring)', () => {
     expect(old.status).toBe('ok');
     expect(old.warnings.join(' ')).toContain('only name, address and state');
     state.cmkOld = false;
+  });
+});
+
+describe('Checkmk details: CPU and RAM (Ø 7 days), disk space', () => {
+  let src = '';
+  const cmk = { name: 'Monitoring details', kind: 'checkmk', config: { url: 'https://cmk.corp.example.com/prod', username: 'cmdb' }, secrets: { apiToken: 'cmk-secret' } };
+  const facts = async (name: string) => {
+    const o = (await observations(name)).find((x) => x.source_name === 'Monitoring details');
+    return Object.fromEntries((o?.data.facts ?? []) as [string, string][]);
+  };
+  afterAll(async () => {
+    state.cmkNoMetrics = false;
+    if (src) await admin.del(`/api/vm-sources/${src}`).expect(204);
+  });
+
+  it('reads perf data, plugin output and metric curves', () => {
+    expect(parsePerfData("util=23.5;90;95;0;100 'C:/ used'=12MB;;;0;100 load1=0,5")).toEqual({
+      util: { value: 23.5, unit: '', max: 100 },
+      'C:/ used': { value: 12, unit: 'MB', max: 100 },
+      load1: { value: 0.5, unit: '', max: null },
+    });
+    expect(diskOf('Filesystem /', {}, 'Used: 80.00% - 8.00 GiB of 10.0 GiB, trend: 0 B / 24 hours')).toEqual({ name: '/', sizeGb: 10, freeGb: 2, usedPct: 80 });
+    expect(diskOf('Filesystem /var', {}, '80.0% used (8.00 of 10.0 GB), trend: …')).toEqual({ name: '/var', sizeGb: 10, freeGb: 2, usedPct: 80 });
+    expect(diskOf('Filesystem E:/', parsePerfData('fs_used=1024;;;0;4096 fs_size=4096'), '')).toEqual({ name: 'E:/', sizeGb: 4, freeGb: 3, usedPct: 25 });
+    expect(diskOf('Filesystem X', {}, 'no numbers')).toBeNull();
+    expect(ramOf({}, 'Total virtual memory: 31.2% - …, RAM: 30.20% - 2.38 GiB of 7.77 GiB')).toEqual({ pct: 30.2, totalGb: 7.8 });
+    expect(ramOf(parsePerfData('mem_used=2147483648;;;0;8589934592'), '')).toEqual({ pct: 25, totalGb: 8 });
+    expect(curveAverage({ curves: [{ title: 'x', rrd_data: [1, null, 3] }] })).toBe(2);
+    expect(curveAverage({ curves: [] })).toBeNull();
+    expect(curveAverage({ nothing: true })).toBeNull();
+  });
+
+  it('a run adds CPU and RAM as 7-day averages and the free disk space to the VMs – asking the site that monitors each host', async () => {
+    src = (await admin.post('/api/vm-sources', cmk).expect(201)).body.id;
+    expect(((await admin.get('/api/vm-sources').expect(200)).body as VmSource[]).find((x) => x.id === src)?.config).toMatchObject({ details: true });
+    const sent = calls.length;
+    const r = await run(src);
+    expect(r.status).toBe('ok');
+    expect(await facts('MUCVMSQL02')).toMatchObject({
+      'CPU Ø 7 days': '20 % · now 23.5 %',
+      'RAM Ø 7 days': '65 % · now 52.4 % of 16 GB',
+      'Disk C:/': '55 GB free of 100 GB (45 % used)',
+      'Disk D:/': '50 GB free of 200 GB (75 % used)',
+    });
+    // mem_used in bytes → share of the total; the host lives on another site
+    expect(await facts('MUCVMMES01')).toMatchObject({ 'CPU Ø 7 days': '50 % · now 80 %', 'RAM Ø 7 days': '50 % · now 50 % of 8 GB' });
+    expect((await observations('MUCVMSQL02')).find((x) => x.source_name === 'Monitoring details')?.data.ram_gb).toBe(16);
+    // only VMs are asked – not the printer
+    const mine = calls.slice(sent);
+    expect(mine.some((c) => c.url.includes('/objects/host/muc-printer-07/'))).toBe(false);
+    expect(mine.filter((c) => c.url.endsWith('/metric/actions/get/invoke')).every((c) => JSON.parse(c.body!).type === 'single_metric')).toBe(true);
+    expect(r.warnings.join(' ')).toContain('CPU, RAM and disk space of 1 host(s) could not be read');
+  });
+
+  it('without the metrics API the current values still come; switched off nothing is asked', async () => {
+    state.cmkNoMetrics = true;
+    const r = await run(src);
+    expect(r.status).toBe('ok');
+    expect(r.warnings.join(' ')).toContain('the 7-day averages could not be read');
+    expect((await facts('MUCVMSQL02'))['CPU Ø 7 days']).toBe('– · now 23.5 %');
+    state.cmkNoMetrics = false;
+    await admin.put(`/api/vm-sources/${src}`, { ...cmk, config: { ...cmk.config, details: false } }).expect(200);
+    const sent = calls.length;
+    await run(src);
+    expect(calls.slice(sent).some((c) => c.url.includes('/objects/host/') || c.url.includes('/metric/'))).toBe(false);
+    expect((await facts('MUCVMSQL02'))['CPU Ø 7 days']).toBeUndefined();
+  });
+
+  it('"Check connection" tries the details with one VM', async () => {
+    const sent = calls.length;
+    const c = (await admin.post('/api/vm-sources/check', cmk).expect(200)).body;
+    expect(c.ok).toBe(true);
+    expect(calls.slice(sent).filter((x) => x.url.includes('/collections/services')).length).toBe(1);
   });
 });

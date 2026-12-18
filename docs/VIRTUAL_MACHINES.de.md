@@ -20,7 +20,7 @@ wenige zentrale Tools abgefragt, die zusammen fast alle VMs kennen:
 | **Azure** | native Azure-VMs mit Größe, Region, Subscription, Tags, Power-State |
 | **Patch-Management** (ManageEngine Endpoint Central / Patch Manager Plus) | Agent, letzter Kontakt, fehlende Patches, OS, IP |
 | **Backup** (Rubrik Security Cloud) | geschützte VMs je Plattform (vSphere, Hyper-V, Azure, GCP …), SLA, letzter Snapshot |
-| **Monitoring** (Checkmk ab 2.0) | überwachte Hosts, Host-Status (UP/DOWN), Service-Probleme, Ordner |
+| **Monitoring** (Checkmk ab 2.0) | überwachte Hosts, Host-Status (UP/DOWN), Service-Probleme, Ordner; je VM CPU und RAM (Ø 7 Tage) und freier Plattenplatz |
 
 Die CMDB fragt diese Quellen regelmäßig ab und **führt die Funde über den Namen zu genau einem VM-Eintrag zusammen**.
 **Jede Quelle zählt gleich:** Wo eine VM zuerst auftaucht, wird sie einmal angelegt. Alle anderen Quellen werden ihr
@@ -129,7 +129,7 @@ Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz lau
 | ManageEngine (Cloud) | REST `/api/1.4/som/computers`, `/api/1.4/patch/allsystems` | Zoho OAuth (Refresh-Token, regionale Domain), nur `READ`-Scopes |
 | ManageEngine (On-Prem) | dieselbe REST-API am eigenen Server | API-Token eines Benutzers mit Leserechten |
 | Rubrik Security Cloud | GraphQL `https://<org>.my.rubrik.com/api/graphql` | Service-Account (Client-ID/Secret) mit Nur-Lese-Rolle |
-| Checkmk (ab 2.0, alle Editionen) | REST `https://<server>/<site>/check_mk/api/1.0/domain-types/host/collections/all` (Host-Status per Livestatus-Spalten) | Automation-User mit Secret, Rolle, die alle Hosts sieht |
+| Checkmk (ab 2.0, alle Editionen) | REST `https://<server>/<site>/check_mk/api/1.0/domain-types/host/collections/all` (Host-Status per Livestatus-Spalten); je VM die Services (CPU, Memory, Filesystem) und `POST …/domain-types/metric/actions/get/invoke` für die 7-Tage-Durchschnitte (ab 2.2, abschaltbar) | Automation-User mit Secret, Rolle, die alle Hosts sieht |
 | optional: Push-API | Eigene Skripte melden VMs, die in keinem zentralen Tool stehen | API-Token der CMDB |
 
 **Plattform ohne Hypervisor-Abfrage:** Die Plattform wird aus dem Hardware-Hersteller und -Modell in Azure Arc abgeleitet

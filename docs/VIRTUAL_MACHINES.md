@@ -8,7 +8,7 @@ One entry per virtual machine – merged by name from the tools that already kno
 | **Azure Arc & Azure VMs** (Azure Resource Graph) | Arc-enabled servers (status, hardware → platform, cores, RAM, IP) and native Azure VMs (size, power state, IP) |
 | **Patch management** (ManageEngine Endpoint Central / Patch Manager Plus, cloud or on-premises) | agent, last contact, missing patches |
 | **Backup** (Rubrik Security Cloud) | protected VMs per platform, SLA domain, newest snapshot |
-| **Monitoring** (Checkmk 2.0 or newer, REST API) | monitored hosts, host state (UP / DOWN), service problems, folder |
+| **Monitoring** (Checkmk 2.0 or newer, REST API) | monitored hosts, host state (UP / DOWN), service problems, folder; per VM CPU and RAM (Ø 7 days) and free disk space |
 | **Push API** | anything else – your own script reports VMs with an API token |
 
 The hypervisors (VMware, Hyper-V, HPE VM Essentials) are **not** queried one by one: the platform is derived
@@ -138,6 +138,22 @@ DOWN / UNREACHABLE / not checked yet (gap *Monitoring: host down*), red when a V
 (gap *Not monitored*). A host that is down for longer than *outdated after* days counts as stale. The label
 `cmk/vsphere_object:vm` marks a host as a VMware VM; `cmk/os_name` gives the operating system. Older versions
 that do not know every column are read with name, address and state only (warning of the run).
+
+**CPU, RAM and disk space** (option *Also read CPU, RAM and disk space of the VMs*, on by default): for every host
+that is a VM – known to the CMDB, VM name pattern or VMware label, never printers or switches – the CMDB reads
+its services (`GET …/objects/host/<host>/collections/services`) and asks the metrics API for the averages of the
+last 7 days (`POST …/domain-types/metric/actions/get/invoke`, Checkmk 2.2 or newer, at the site that monitors the
+host – taken from the setup). The VM page then shows in the Checkmk card:
+
+| Fact | From |
+| --- | --- |
+| CPU Ø 7 days · now | service *CPU utilization*, metric `util` |
+| RAM Ø 7 days · now · total | service *Memory*, metric `mem_used_percent` (or `mem_used` as a share of the total) |
+| Disk *C:/*, */var* … – free of size (used %) | services *Filesystem …*, current value |
+
+Empty RAM fields of the VM are filled with the total RAM. A run asks about three requests per VM (6 at a time);
+with several hundred VMs it takes a few minutes. What cannot be read (old version without metrics API, a service
+missing) becomes a warning of the run – the rest is stored anyway.
 
 ### Push API
 

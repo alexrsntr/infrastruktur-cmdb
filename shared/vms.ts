@@ -84,6 +84,8 @@ export interface CheckmkVmConfig {
   username: string;
   /** only when the server uses an internal CA or a firewall inspects TLS */
   caPem?: string;
+  /** also read CPU and RAM (average of 7 days) and the disk space of the VMs – one request per VM and value */
+  details?: boolean;
 }
 
 export interface PushVmConfig {
