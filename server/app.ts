@@ -9,7 +9,7 @@ import compression from 'compression';
 import type { Pool } from 'pg';
 import type { Config } from './config';
 import { csrfProtection, loadUser, requireAuth } from './auth/context';
-import { authRouter } from './auth/routes';
+import { authRouter, isBootstrapAdmin } from './auth/routes';
 import { errorHandler, HttpError } from './lib/http';
 import { log } from './lib/log';
 import { locationsRouter } from './routes/locations';
@@ -141,7 +141,12 @@ export function createApp(pool: Pool, config: Config, deps: AppDeps = {}) {
   const jsonBody = express.json({ limit: '2mb' });
   // (it parses its body itself, after sign-in and permission checks – see routes/vms.ts)
   app.use((req, res, next) => (req.method === 'PUT' && /^\/api\/vm-sources\/[^/]+\/observations$/.test(req.path) ? next() : jsonBody(req, res, next)));
-  app.use(loadUser(pool));
+  app.use(
+    loadUser(pool, {
+      roleRequired: async () => (await entra.runtime()).requireAppRole,
+      isBootstrapAdmin: (email) => isBootstrapAdmin(config, email),
+    }),
+  );
 
   // ---- auth ----
   app.use('/auth', authRouter(pool, config, entra));

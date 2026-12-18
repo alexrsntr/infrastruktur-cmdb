@@ -203,6 +203,7 @@ export function guessType(vendor: string | null, descr: string, model: string | 
   if (/printer|laserjet|jetdirect|kyocera|ricoh|lexmark|zebra/.test(s)) return 'printer';
   if (/camera|axis|hikvision|bosch dinion|mobotix/.test(s)) return 'camera';
   if (/simatic|s7-\d|plc|scalance m|hmi/.test(s)) return 'ot_device';
+  if (/rubrik|data ?domain|powerprotect|storeonce|cohesity|exagrid|quantum dxi|veeam (backup )?appliance/.test(s)) return 'backup_appliance';
   if (/windows|linux|vmware esxi|server/.test(s)) return 'server';
   if (vendor && ['Extreme Networks', 'HPE', 'HPE Aruba', 'Aruba', 'Cisco', 'Juniper', 'Alcatel-Lucent', 'Huawei', 'Netgear', 'D-Link', 'TP-Link'].includes(vendor)) return 'switch';
   return 'other';

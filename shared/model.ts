@@ -278,8 +278,32 @@ export const ASSET_TYPES = {
       { key: 'ram_gb', label: 'RAM', type: 'number', unit: 'GB' },
       { key: 'storage_tb', label: 'Storage', type: 'number', unit: 'TB' },
       { key: 'hypervisor', label: 'Hypervisor', type: 'select', options: ['None', 'VMware ESXi', 'Hyper-V', 'Proxmox', 'Nutanix AHV', 'Other'] },
-      { key: 'cluster', label: 'Cluster', type: 'text' },
+      { key: 'cluster', label: 'Cluster', type: 'text', placeholder: 'free text – or assign the server to a cluster object' },
       { key: 'oob_ip', label: 'iDRAC / iLO IP', type: 'text' },
+    ],
+  },
+  cluster: {
+    label: 'Cluster',
+    plural: 'Clusters',
+    slug: 'clusters',
+    short: 'CL',
+    category: 'compute',
+    hint: 'Hypervisor or failover cluster – hosts, storage and VMs are assigned to it',
+    example: 'bie-hvcl01',
+    rackHeight: 1,
+    physical: false,
+    color: '#2f54eb',
+    fields: [
+      {
+        key: 'kind',
+        label: 'Kind',
+        type: 'select',
+        options: ['Hyper-V failover cluster', 'Azure Local (Azure Stack HCI)', 'VMware vSphere', 'Nutanix', 'Proxmox', 'HPE VM Essentials', 'Other'],
+      },
+      { key: 'storage_kind', label: 'Storage', type: 'select', options: ['Storage Spaces Direct (S2D)', 'vSAN', 'SAN (iSCSI / FC)', 'NAS (SMB / NFS)', 'Other'] },
+      { key: 'management', label: 'Management', type: 'text', placeholder: 'e.g. SCVMM, vCenter, Windows Admin Center' },
+      { key: 'version', label: 'Version', type: 'text' },
+      { key: 'environment', label: 'Environment', type: 'select', options: ['Production', 'Test', 'Development', 'Disaster recovery'] },
     ],
   },
   storage: {
@@ -288,7 +312,7 @@ export const ASSET_TYPES = {
     slug: 'storage',
     short: 'STO',
     category: 'compute',
-    hint: 'SAN, NAS, backup appliance or tape library',
+    hint: 'SAN, NAS, hyper-converged storage or tape library (backup appliances have their own type)',
     example: 'muc-nas01',
     physical: true,
     rackHeight: 2,
@@ -301,6 +325,28 @@ export const ASSET_TYPES = {
       { key: 'raid', label: 'RAID / protection', type: 'text' },
       { key: 'controllers', label: 'Controllers', type: 'number' },
       { key: 'firmware', label: 'Firmware', type: 'text' },
+    ],
+  },
+  backup_appliance: {
+    label: 'Backup Appliance',
+    plural: 'Backup Appliances',
+    slug: 'backup-appliances',
+    short: 'BKP',
+    category: 'compute',
+    hint: 'Backup appliance or cluster node, e.g. Rubrik, Data Domain / PowerProtect, Cohesity, StoreOnce',
+    example: 'muc-bkp01',
+    physical: true,
+    rackHeight: 2,
+    color: '#13a8a8',
+    fields: [
+      { key: 'kind', label: 'Kind', type: 'select', options: ['Backup appliance', 'Deduplication storage', 'Immutable / object storage', 'Tape library'] },
+      { key: 'role', label: 'Role', type: 'select', options: ['Primary backup', 'Replication target / DR', 'Archive / long-term retention'] },
+      { key: 'cluster', label: 'Cluster', type: 'text', placeholder: 'e.g. name of the Rubrik cluster' },
+      { key: 'nodes', label: 'Nodes', type: 'number' },
+      { key: 'usable_tb', label: 'Usable capacity', type: 'number', unit: 'TB' },
+      { key: 'immutable', label: 'Immutable / air-gapped', type: 'boolean' },
+      { key: 'software_version', label: 'Software version', type: 'text' },
+      { key: 'oob_ip', label: 'IPMI / iDRAC / iLO IP', type: 'text' },
     ],
   },
   vm: {
@@ -583,6 +629,10 @@ export const RELATION_TYPES = {
   depends_on: { label: 'Depends on', inverse: 'Required by' },
   redundant_with: { label: 'Redundant with', inverse: 'Redundant with' },
   powered_by: { label: 'Powered by', inverse: 'Powers' },
+  /** host → cluster */
+  member_of: { label: 'Member of', inverse: 'Has member' },
+  /** cluster → storage */
+  uses_storage: { label: 'Uses storage', inverse: 'Storage for' },
 } as const;
 export type RelationType = keyof typeof RELATION_TYPES;
 export const RELATION_TYPE_KEYS = Object.keys(RELATION_TYPES) as RelationType[];

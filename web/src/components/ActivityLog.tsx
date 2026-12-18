@@ -21,8 +21,10 @@ import dayjs from 'dayjs';
 import {
   ACTIVITY_KIND_META,
   ACTIVITY_STATUS_META,
+  RELATION_TYPES,
   type ActivityKind,
   type EntityType,
+  type RelationType,
   type TimelineItem,
 } from '../../../shared/model';
 import { errorText, http } from '../lib/api';
@@ -123,7 +125,12 @@ function changeLines(item: TimelineItem): string[] {
   if (item.action === 'attachment.add' || item.action === 'attachment.delete') return [String(c.file ?? '')].filter(Boolean);
   if (item.action?.startsWith('plan.marker')) return [`${c.plan ?? ''}`].filter(Boolean);
   if (item.action?.startsWith('application.')) return [[c.device ?? c.application, c.role].filter(Boolean).join(' · ')].filter(Boolean);
-  if (item.action?.startsWith('relation')) return [[c.relation, c.target ?? c.source].filter(Boolean).join(' · ')];
+  if (item.action?.startsWith('relation')) {
+    // logged on both devices: "Member of · cluster" on the host, "Has member · host" on the cluster
+    const meta = RELATION_TYPES[c.relation as RelationType];
+    const verb = meta ? (c.target ? meta.label : meta.inverse) : c.relation;
+    return [[verb, c.target ?? c.source].filter(Boolean).join(' · ')];
+  }
   if (item.action?.startsWith('rack.item')) return [[c.item, c.units ? `U${c.units}` : null].filter(Boolean).join(' · ')];
   return [];
 }

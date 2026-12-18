@@ -9,11 +9,11 @@ import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
 import { collectRubrikVms, mapRubrik } from '../server/vms/connectors/rubrik';
 import { tlsTrustOptions, type HttpRequest, type HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
-import { runDueVmSources } from '../server/vms/service';
+import { applyIgnoreRulesIfChanged, runDueVmSources } from '../server/vms/service';
 import { MergeContext, mergeFindings } from '../server/vms/merge';
 import { withTransaction } from '../server/db/pool';
 import { vmChips } from '../server/routes/vms';
-import { DEFAULT_VM_SETTINGS, looksLikeVm, normalizeVmName, platformFromHardware, type VmIdleSource, type VmListResponse, type VmObservation, type VmSource } from '../shared/vms';
+import { DEFAULT_VM_SETTINGS, looksLikeVm, matchIgnoreRule, normalizeVmName, platformFromHardware, type VmIdleSource, type VmListResponse, type VmObservation, type VmSource } from '../shared/vms';
 import { login, setupTestApp, type Session } from './helpers';
 
 let app: Express;
@@ -824,5 +824,113 @@ describe('push API and schedule', () => {
     await admin.del(`/api/vm-sources/${sources.ad2}`).expect(204);
     expect((await pool.query(`SELECT count(*)::int AS n FROM asset WHERE type = 'vm'`)).rows[0].n).toBe(before);
     expect((await pool.query('SELECT count(*)::int AS n FROM vm_observation WHERE source_id = $1', [sources.ad2])).rows[0].n).toBe(0);
+  });
+});
+
+describe('ignore automatically (Databricks, Kubernetes nodes …)', () => {
+  const databricks = (n: number) => ({
+    key: `/subscriptions/s1/resourcegroups/databricks-rg-ws1-abc/providers/microsoft.compute/virtualmachines/${n}`,
+    name: `75c242a313744aa9854c89552b37f8${String(n).padStart(2, '0')}`,
+    category: 'azure' as const,
+    os: 'ubuntu',
+    virtual: true,
+    raw: { resourceGroup: 'databricks-rg-ws1-abc', tags: { Vendor: 'Databricks', ClusterName: 'etl' } },
+  });
+  let src = '';
+  const merge = async (findings: Parameters<typeof mergeFindings>[3], settings = DEFAULT_VM_SETTINGS) =>
+    withTransaction(pool, async (db) => {
+      const ctx = new MergeContext(db, settings, 'Generated');
+      await ctx.load();
+      return mergeFindings(ctx, src, true, findings, false);
+    });
+  const obs = async (key: string) => (await pool.query('SELECT state, ignore_rule, review_reason, asset_id FROM vm_observation WHERE source_id = $1 AND key = $2', [src, key])).rows[0];
+
+  beforeAll(async () => {
+    src = (await admin.post('/api/vm-sources', { name: 'Generated', kind: 'push', config: { category: 'azure' } }).expect(201)).body.id;
+  });
+  afterAll(async () => {
+    await admin.put('/api/vm-settings', { ...DEFAULT_VM_SETTINGS }).expect(200);
+    await admin.del(`/api/vm-sources/${src}`).expect(204);
+  });
+
+  it('the default rules know Databricks, AKS nodes and generated names – and nothing else', () => {
+    const rules = DEFAULT_VM_SETTINGS.ignoreRules;
+    expect(matchIgnoreRule({ nameKey: 'NODE1', tags: { vendor: 'databricks' } }, rules)?.label).toBe('Azure Databricks cluster node');
+    expect(matchIgnoreRule({ nameKey: 'NODE1', resourceGroup: 'Databricks-RG-ws-123' }, rules)?.label).toBe('Azure Databricks managed resource group');
+    expect(matchIgnoreRule({ nameKey: 'AKS-NODEPOOL1-12345678-VM0', resourceGroup: 'MC_rg-aks_aks01_westeurope' }, rules)?.label).toContain('AKS');
+    expect(matchIgnoreRule({ nameKey: normalizeVmName('75c3d79a32af495bb4e7766f523e8adc').key }, rules)?.label).toContain('32 hex');
+    for (const s of [{ nameKey: 'MUCVMSQL02', resourceGroup: 'rg-erp', tags: { Vendor: 'Microsoft' } }, { nameKey: 'DATABRICKS01' }, { nameKey: '75C3D79A32AF495BB4E7766F523E8AD' }, { nameKey: 'X', tags: { Owner: 'Vendor=Databricks' } }])
+      expect(matchIgnoreRule(s, rules)).toBeNull();
+    expect(matchIgnoreRule({ nameKey: 'X', tags: { Team: 'data' } }, [{ field: 'tag', match: 'team', label: 'any team tag' }])?.label).toBe('any team tag');
+  });
+
+  it('a run ignores generated machines – they never land in "to review" – and still creates the real VMs', async () => {
+    const stats = await merge([
+      databricks(1),
+      databricks(2),
+      { key: 'aks', name: 'aks-nodepool1-1234-vm0', category: 'azure', virtual: true, raw: { resourceGroup: 'MC_rg_aks_westeurope', tags: {} } },
+      { key: 'unknown', name: 'XYZVMAPP01', category: 'azure', virtual: true, raw: { resourceGroup: 'rg-app' } },
+      { key: 'real', name: 'MUCVMIGN01', category: 'azure', virtual: true, raw: { resourceGroup: 'rg-app', tags: { Vendor: 'ACME' } } },
+    ]);
+    expect(stats).toMatchObject({ found: 5, ignored: 3, review: 1, created: 1 });
+    expect(await obs(databricks(1).key)).toMatchObject({ state: 'ignored', ignore_rule: 'Azure Databricks cluster node', asset_id: null });
+    expect((await obs('aks')).ignore_rule).toContain('AKS');
+    expect(await obs('unknown')).toMatchObject({ state: 'review', review_reason: 'unknown_plant', ignore_rule: null });
+    expect(await vmByName('MUCVMIGN01')).toBeTruthy();
+    expect(await vmByName(normalizeVmName(databricks(1).name).key)).toBeUndefined();
+    // the review list and the ignored list say why
+    const ignored = (await editor.get('/api/vm-observations?state=ignored').expect(200)).body as VmObservation[];
+    expect(ignored.find((o) => o.key === databricks(2).key)?.ignore_rule).toBe('Azure Databricks cluster node');
+    expect(((await editor.get('/api/vm-observations?state=review').expect(200)).body as VmObservation[]).some((o) => o.key === databricks(1).key)).toBe(false);
+  });
+
+  it('push runs count what the rules ignored', async () => {
+    const r = (await admin.put(`/api/vm-sources/${src}/observations`, { items: [{ name: 'aaaabbbbccccddddeeeeffff00001111' }, { name: 'MUCVMIGN02' }], complete: false }).expect(200)).body;
+    expect(r).toMatchObject({ status: 'ok', ignored: 1, created: 1 });
+    expect((await pool.query('SELECT last_status FROM vm_source WHERE id = $1', [src])).rows[0].last_status).toContain('1 ignored by rule');
+  });
+
+  it('saving the rules applies them to what is already stored – and gives findings back when a rule goes', async () => {
+    const s = (await viewer.get('/api/vm-settings').expect(200)).body;
+    expect(s.ignoreRules).toEqual(DEFAULT_VM_SETTINGS.ignoreRules);
+    const without = await admin.put('/api/vm-settings', { ...s, ignoreRules: [] }).expect(200);
+    expect(without.body.applied.released).toBeGreaterThanOrEqual(3);
+    expect(await obs(databricks(1).key)).toMatchObject({ state: 'review', review_reason: 'unknown_plant', ignore_rule: null });
+    const back = await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'tag', match: 'vendor = databricks', label: '' }] }).expect(200);
+    expect(back.body.applied.ignored).toBe(2);
+    expect(await obs(databricks(1).key)).toMatchObject({ state: 'ignored', ignore_rule: 'tag: vendor = databricks' });
+    expect((await obs('aks')).state).toBe('review');
+    // saving the same rules again changes nothing
+    expect((await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'tag', match: 'vendor = databricks', label: '' }] }).expect(200)).body.applied).toEqual({ ignored: 0, released: 0 });
+    await admin.put('/api/vm-settings', s).expect(200);
+    expect((await obs('aks')).state).toBe('ignored');
+  });
+
+  it('new default rules after an update clean up the stored findings on the next scheduler round', async () => {
+    await pool.query(`UPDATE vm_observation SET state = 'review', review_reason = 'unknown_plant', ignore_rule = NULL WHERE source_id = $1 AND key = $2`, [src, databricks(1).key]);
+    await pool.query(`UPDATE app_setting SET value = '{"rules": "older rules"}' WHERE key = 'vm_inventory_rules_applied'`);
+    await runDueVmSources(pool, config, { http: fakeHttp, ldapFactory: fakeLdap, azureToken: async () => 'arm-token' });
+    expect((await obs(databricks(1).key)).state).toBe('ignored');
+    expect(await applyIgnoreRulesIfChanged(pool)).toBeNull();
+  });
+
+  it('decisions by hand stay: ignored by hand, created anyway, linked', async () => {
+    const id = (await pool.query('SELECT id FROM vm_observation WHERE source_id = $1 AND key = $2', [src, databricks(1).key])).rows[0].id;
+    await editor.post(`/api/vm-observations/${id}/create`, { plant_id: plants.MUC }).expect(201);
+    await pool.query(`UPDATE vm_observation SET state = 'ignored', ignore_rule = NULL WHERE source_id = $1 AND key = 'unknown'`, [src]);
+    const stats = await merge([databricks(1), { key: 'unknown', name: 'XYZVMAPP01', category: 'azure', virtual: true, raw: { resourceGroup: 'rg-app' } }]);
+    expect(stats).toMatchObject({ linked: 1, ignored: 0, review: 0 });
+    expect(await obs(databricks(1).key)).toMatchObject({ state: 'linked', ignore_rule: null });
+    expect(await obs('unknown')).toMatchObject({ state: 'ignored', ignore_rule: null });
+    expect(await applyIgnoreRulesIfChanged(pool, true)).toEqual({ ignored: 0, released: 0 });
+  });
+
+  it('rules are validated', async () => {
+    const s = (await viewer.get('/api/vm-settings').expect(200)).body;
+    await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'name', match: '([', label: 'x' }] }).expect(400);
+    await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'resource_group', match: '^(a+)+$', label: 'x' }] }).expect(400);
+    await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'owner', match: 'x', label: 'x' }] }).expect(400);
+    await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'tag', match: 'Vendor=(Databricks', label: 'tags are plain text' }] }).expect(200);
+    await editor.put('/api/vm-settings', s).expect(403);
   });
 });

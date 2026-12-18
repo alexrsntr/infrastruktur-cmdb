@@ -374,6 +374,11 @@ müssen dort beide Hostnamen freigegeben sein.
    was nicht stimmt (falsche ID, Secret abgelaufen, Zustimmung fehlt, Firewall).
 3. **Test sign-in with Microsoft** – mit dem *eigenen* Microsoft-Konto anmelden. Es wird mit dem eigenen CMDB-Konto
    verknüpft und muss die Administratorrolle ergeben (keine niedrigere App-Rolle), sonst könnte man sich aussperren.
+   **Only users with a role may sign in** ist standardmäßig an: Nur Personen mit App-Rolle (`CMDB.*`) oder zugeordneter
+   Entra-Gruppe kommen hinein, alle anderen bekommen eine Fehlermeldung – das eigene Konto braucht also `CMDB.Admin`
+   (oder eine Gruppe mit Administrator). Ist der Schalter aus, kann sich jeder im Tenant anmelden und sieht mit der
+   Standardrolle (Viewer) alles; die Benutzerliste markiert diese Personen mit *no Entra role*. Schaltet man ihn wieder
+   ein, enden deren laufende Sitzungen sofort.
 4. **Activate sign-in with Microsoft.** Die Anmeldeseite zeigt jetzt *Sign in with Microsoft*; bestehende Konten
    werden bei der ersten Anmeldung über die E-Mail-Adresse (= UPN) verknüpft – Historie und Werks-Scopes bleiben.
 5. Optional unter *Users & permissions → Microsoft Entra ID*: Benutzer und Gruppen suchen, Personen vorab anlegen,

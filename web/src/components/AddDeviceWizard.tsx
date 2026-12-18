@@ -31,6 +31,7 @@ const MODEL_EXAMPLE: Partial<Record<AssetType, string>> = {
   wlan_controller: 'Aruba 7210',
   server: 'PowerEdge R760',
   storage: 'PowerStore 500T',
+  backup_appliance: 'PowerProtect DD6400',
   ups: 'Smart-UPS SRT 6000',
   pdu: 'Rack PDU 9000 switched',
   ot_device: 'SIMATIC S7-1500',

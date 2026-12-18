@@ -43,7 +43,8 @@ export const EMPTY_ENTRA: StoredEntraSettings = {
   clientSecretEnc: null,
   clientSecretSetAt: null,
   managedIdentityClientId: '',
-  requireAppRole: false,
+  // secure by default (as the Terraform variable entra_require_app_role): without an app role or mapped group no access
+  requireAppRole: true,
   enabled: false,
   localLogin: 'all',
   checks: null,

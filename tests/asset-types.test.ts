@@ -51,6 +51,34 @@ describe('device types', () => {
     expect(plc.attributes).toEqual({ kind: 'PLC', fieldbus: 'PROFINET', machine: 'Press line 3' });
   });
 
+  it('backup appliances: own type with their fields, mounted in a rack, listed by type', async () => {
+    expect(ASSET_TYPES.backup_appliance).toMatchObject({ label: 'Backup Appliance', slug: 'backup-appliances', category: 'compute', physical: true });
+    const rack = (await viewer.get(`/api/racks?plantId=${muc.id}`).expect(200)).body[0];
+    const detail = (await viewer.get(`/api/racks/${rack.id}`).expect(200)).body as { height_u: number; assets: { rack_u: number; rack_height_u: number }[]; items: { position_u: number; height_u: number }[] };
+    const used = new Set<number>();
+    for (const x of [...detail.assets.map((a) => [a.rack_u, a.rack_height_u]), ...detail.items.map((i) => [i.position_u, i.height_u])])
+      for (let u = x[0]; u < x[0] + x[1]; u++) used.add(u);
+    const free = Array.from({ length: detail.height_u - 1 }, (_, i) => i + 1).find((u) => !used.has(u) && !used.has(u + 1))!;
+    const bkp = (
+      await editor
+        .post('/api/assets', {
+          type: 'backup_appliance',
+          name: 'muc-bkp01',
+          rack_id: rack.id,
+          rack_u: free,
+          rack_height_u: 2,
+          attributes: { kind: 'Backup appliance', role: 'Primary backup', cluster: 'MUC-RBK01', nodes: '4', usable_tb: '120,5', immutable: 'ja', raid: 'RAID 6' },
+        })
+        .expect(201)
+    ).body;
+    expect(bkp).toMatchObject({ type: 'backup_appliance', rack_id: rack.id, rack_u: free, rack_height_u: 2, plant_id: muc.id });
+    expect(bkp.attributes).toEqual({ kind: 'Backup appliance', role: 'Primary backup', cluster: 'MUC-RBK01', nodes: 4, usable_tb: 120.5, immutable: true });
+    const list = (await viewer.get('/api/assets?type=backup_appliance').expect(200)).body;
+    const items = (list.items ?? list) as { name: string; type: string }[];
+    expect(items.map((a) => a.name)).toContain('muc-bkp01');
+    expect(items.every((a) => a.type === 'backup_appliance')).toBe(true);
+  });
+
   it('virtual machines cannot be mounted in a rack, PDUs can', async () => {
     const rack = (await viewer.get(`/api/racks?plantId=${muc.id}`).expect(200)).body[0];
     await editor.post('/api/assets', { type: 'vm', name: 'muc-vm-rack', plant_id: muc.id, rack_id: rack.id, rack_u: 40 }).expect(400);

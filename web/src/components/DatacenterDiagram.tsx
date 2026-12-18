@@ -22,6 +22,8 @@ const REL_STYLE: Record<RelationType, { color: string; dash?: string }> = {
   depends_on: { color: '#722ed1', dash: '2 4' },
   runs_on: { color: '#8c99a6' },
   powered_by: { color: '#c41d7f', dash: '1 4' },
+  member_of: { color: '#2f54eb', dash: '4 3' },
+  uses_storage: { color: '#531dab' },
 };
 
 interface Path {

@@ -147,8 +147,16 @@ describe('Microsoft Entra ID settings (AUTH_MODE=local)', () => {
     expect(s.canActivate).toBe(false);
     expect((await pool.query('SELECT oid FROM app_user WHERE email = $1', [ADMIN.email])).rows[0].oid).toBeNull();
 
-    // no app role: the CMDB role of the administrator applies → admin, the Microsoft account is linked
+    // default: only users with an app role or mapped group – without one the test sign-in is refused with a reason
+    expect(s.requireAppRole).toBe(true);
     fake.state.nextIdentity = { oid: ADMIN_OID, preferred_username: 'ada.admin@corp.example', name: 'Ada (Microsoft)' };
+    cb = await microsoftSignIn(adminAgent, '/auth/entra/test-login');
+    s = (await admin.get('/api/settings/entra').expect(200)).body;
+    expect(s.login).toMatchObject({ ok: false, role: null });
+    expect(s.login.message).toMatch(/neither an app role nor a mapped group/);
+
+    // a setup that sets the roles in the CMDB switches it off: the CMDB role of the administrator applies → admin, the Microsoft account is linked
+    await admin.put('/api/settings/entra', { requireAppRole: false }).expect(200);
     cb = await microsoftSignIn(adminAgent, '/auth/entra/test-login');
     expect(cb.headers.location).toBe('/admin/settings?tab=entra');
     s = (await admin.get('/api/settings/entra').expect(200)).body;

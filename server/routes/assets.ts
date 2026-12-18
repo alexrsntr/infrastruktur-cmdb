@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { requirePermission } from '../auth/context';
 import { withTransaction } from '../db/pool';
 import { audit, diff, snapshot } from '../lib/audit';
-import { badRequest, clampInt, likePattern, notFound, parse, queryString, requireUuid, SqlBuilder } from '../lib/http';
+import { badRequest, clampInt, conflict, likePattern, notFound, parse, queryString, requireUuid, SqlBuilder } from '../lib/http';
 import { assetSchema, assetStatusSchema, positionSchema, relationSchema } from '../lib/schemas';
 import { applyScope, assertPlantAccess } from '../lib/scope';
 import {
@@ -197,8 +197,8 @@ export function assetsRouter(pool: Pool): Router {
     const input = parse(relationSchema, req.body);
     if (input.source_id === input.target_id) throw badRequest('An asset cannot be related to itself');
     const row = await withTransaction(pool, async (db) => {
-      const { rows: ends } = await db.query<{ id: string; name: string; plant_id: string | null }>(
-        'SELECT id, name, plant_id FROM asset WHERE id = ANY($1::uuid[])',
+      const { rows: ends } = await db.query<{ id: string; name: string; type: string; plant_id: string | null }>(
+        'SELECT id, name, type, plant_id FROM asset WHERE id = ANY($1::uuid[])',
         [[input.source_id, input.target_id]],
       );
       const source = ends.find((a) => a.id === input.source_id);
@@ -206,6 +206,16 @@ export function assetsRouter(pool: Pool): Router {
       if (!source || !target) throw notFound('Asset');
       assertPlantAccess(req.user!, source.plant_id);
       assertPlantAccess(req.user!, target.plant_id);
+      // clusters: a host is a member of one cluster; only a cluster uses storage
+      if (input.relation === 'member_of') {
+        if (target.type !== 'cluster' || source.type === 'cluster') throw badRequest('“Member of” links a host (or other device) to a cluster');
+        const { rows: other } = await db.query<{ name: string }>(
+          `SELECT c.name FROM asset_relation r JOIN asset c ON c.id = r.target_id WHERE r.source_id = $1 AND r.relation = 'member_of' AND r.target_id <> $2`,
+          [source.id, target.id],
+        );
+        if (other[0]) throw conflict(`${source.name} is already a member of the cluster ${other[0].name} – remove it there first`);
+      }
+      if (input.relation === 'uses_storage' && (source.type !== 'cluster' || target.type === 'cluster')) throw badRequest('“Uses storage” links a cluster to its storage');
       const { rows } = await db.query(
         `INSERT INTO asset_relation (source_id, target_id, relation, source_port, target_port, note, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
