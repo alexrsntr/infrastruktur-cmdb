@@ -28,7 +28,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { ApiOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DeleteOutlined, DownOutlined, EditOutlined, HistoryOutlined, PlayCircleOutlined, PlusOutlined, SyncOutlined, UndoOutlined, WarningFilled } from '@ant-design/icons';
+import { ApiOutlined, CheckCircleOutlined, SafetyCertificateOutlined, DeleteOutlined, DownOutlined, EditOutlined, HistoryOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined, SyncOutlined, UndoOutlined, WarningFilled } from '@ant-design/icons';
 import {
   RUBRIK_OBJECT_TYPE_META,
   RUBRIK_OBJECT_TYPES,
@@ -111,6 +111,16 @@ function Sources() {
     const list = (sources.data ?? []).filter((x) => x.enabled && x.kind !== 'push');
     for (const s of list) await run(s, true);
     message.info(`Sync started for ${list.length} source(s)`);
+  };
+  const cancel = async (s: VmSource) => {
+    try {
+      await http.post(`/api/vm-sources/${s.id}/cancel`);
+      message.info(`${s.name}: the run stops in a few seconds`);
+    } catch (e) {
+      message.error(`${s.name}: ${errorText(e)}`);
+    } finally {
+      setTimeout(invalidate, 1500);
+    }
   };
   const remove = async (s: VmSource) => {
     try {
@@ -195,7 +205,7 @@ function Sources() {
                         {lr.status !== 'ok' || lr.warnings.length ? <WarningFilled style={{ marginRight: 5 }} /> : null}
                         <Tooltip title={fmtDateTime(lr.started_at)}>Last run {fromNow(lr.started_at)}</Tooltip>
                         {' · '}
-                        {lr.status === 'error' ? lr.error : lr.status === 'running' ? 'running…' : `${lr.found} found · ${lr.created} created · ${lr.linked} linked${lr.warnings.length ? ` · ${lr.warnings.length} warning(s)` : ''}`}
+                        {lr.status === 'error' ? lr.error : lr.status === 'running' ? `running… ${lr.progress ?? ''}` : `${lr.found} found · ${lr.created} created · ${lr.linked} linked${lr.warnings.length ? ` · ${lr.warnings.length} warning(s)` : ''}`}
                       </div>
                     )}
                     <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>
@@ -203,10 +213,17 @@ function Sources() {
                       {s.auto_create ? ' · creates new VMs' : ' · new VMs go to review'}
                     </div>
                     <Space size={4} wrap style={{ marginTop: 10 }}>
-                      {s.kind !== 'push' && (
+                      {s.kind !== 'push' && lr?.status !== 'running' && (
                         <Button size="small" icon={<PlayCircleOutlined />} loading={running === s.id} onClick={() => run(s)} disabled={!s.enabled}>
                           Run now
                         </Button>
+                      )}
+                      {s.kind !== 'push' && lr?.status === 'running' && (
+                        <Popconfirm title={`Cancel the run of ${s.name}?`} description="Nothing of this run is stored. Start it again with “Run now”." okText="Cancel run" cancelText="Keep running" onConfirm={() => cancel(s)}>
+                          <Button size="small" danger icon={<StopOutlined />}>
+                            Cancel
+                          </Button>
+                        </Popconfirm>
                       )}
                       <Button size="small" icon={<EditOutlined />} onClick={() => setEditing({ kind: s.kind, source: s })}>
                         Edit / check

@@ -151,9 +151,15 @@ host – taken from the setup). The VM page then shows in the Checkmk card:
 | RAM Ø 7 days · now · total | service *Memory*, metric `mem_used_percent` (or `mem_used` as a share of the total) |
 | Disk *C:/*, */var* … – free of size (used %) | services *Filesystem …*, current value |
 
-Empty RAM fields of the VM are filled with the total RAM. A run asks about three requests per VM (6 at a time);
-with several hundred VMs it takes a few minutes. What cannot be read (old version without metrics API, a service
-missing) becomes a warning of the run – the rest is stored anyway.
+Empty RAM fields of the VM are filled with the total RAM. Per VM these are about three requests (6 at a time),
+so a run spends **at most 8 minutes** on them: values younger than 20 hours are kept, the others are read again,
+the oldest first – the rest follows in the next run (or click *Run now* again). Until then a VM keeps its last
+values. What cannot be read (old version without metrics API, a service missing) becomes a warning of the run –
+the rest is stored anyway.
+
+**While a source runs** its card shows what it is doing (e.g. *Checkmk: CPU / RAM / disk 340 / 1100 VMs*) and a
+**Cancel** button – nothing of a cancelled run is stored. A run writes a heartbeat every few seconds; a run without
+heartbeat for 5 minutes (e.g. the web app was restarted) is shown as interrupted and no longer blocks *Run now*.
 
 ### Push API
 

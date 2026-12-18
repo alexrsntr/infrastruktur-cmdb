@@ -11,7 +11,7 @@ import { checkmkSite, mapCheckmk } from '../server/vms/connectors/checkmk';
 import { curveAverage, diskOf, parsePerfData, ramOf } from '../server/vms/connectors/checkmkDetails';
 import { tlsTrustOptions, type HttpRequest, type HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
-import { applyIgnoreRulesIfChanged, runDueVmSources } from '../server/vms/service';
+import { applyIgnoreRulesIfChanged, runDueVmSources, type VmDeps } from '../server/vms/service';
 import { MergeContext, mergeFindings } from '../server/vms/merge';
 import { withTransaction } from '../server/db/pool';
 import { vmChips } from '../server/routes/vms';
@@ -80,7 +80,7 @@ const arcMachine = (name: string, extra: Record<string, unknown> = {}, det: Reco
     ...extra,
   },
 });
-const state = { zohoRefresh: 'refresh-ok', azureForbidden: false, cmkOld: false, cmkNoMetrics: false };
+const state = { zohoRefresh: 'refresh-ok', azureForbidden: false, cmkOld: false, cmkNoMetrics: false, cmkSlowMs: 0 };
 const CMK_BASE = 'https://cmk.corp.example.com/prod/check_mk/api/1.0';
 const cmkSvc = (description: string, perf_data: string, plugin_output = '') => ({ domainType: 'service', id: description, extensions: { description, perf_data, plugin_output, state: 0 } });
 const CMK_API = 'https://cmk.corp.example.com/prod/check_mk/api/1.0/domain-types/host/collections/all?';
@@ -184,6 +184,7 @@ async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
   }
   if (req.url.startsWith(`${CMK_BASE}/objects/host/`)) {
     const host = decodeURIComponent(req.url.slice(`${CMK_BASE}/objects/host/`.length).split('/')[0]);
+    if (state.cmkSlowMs) await new Promise((r) => setTimeout(r, state.cmkSlowMs));
     if (host === 'mucvmsql02.corp.example.com')
       return ok({
         value: [
@@ -268,6 +269,7 @@ const probe: NetProbe & { fail?: 'dns' | 'tcp' | 'tls' | 'altname' } = {
 // ---------------------------------------------------------------------------- setup
 
 const sources: Record<string, string> = {};
+const vmDeps: VmDeps = { ldapFactory: fakeLdap, http: fakeHttp, azureToken: async () => 'arm-token', netProbe: probe };
 const adSource = (name: string, baseDn: string) => ({
   name,
   kind: 'ad',
@@ -294,7 +296,7 @@ async function observations(name: string) {
 }
 
 beforeAll(async () => {
-  ({ app, pool, config } = await setupTestApp({ deps: { vms: { ldapFactory: fakeLdap, http: fakeHttp, azureToken: async () => 'arm-token', netProbe: probe } } }));
+  ({ app, pool, config } = await setupTestApp({ deps: { vms: vmDeps } }));
   admin = await login(app, 'admin');
   editor = await login(app, 'editor');
   viewer = await login(app, 'viewer');
@@ -1141,6 +1143,7 @@ describe('Checkmk details: CPU and RAM (Ø 7 days), disk space', () => {
   });
 
   it('without the metrics API the current values still come; switched off nothing is asked', async () => {
+    await pool.query(`UPDATE vm_observation SET data = data - 'details' WHERE source_id = $1`, [src]);
     state.cmkNoMetrics = true;
     const r = await run(src);
     expect(r.status).toBe('ok');
@@ -1159,5 +1162,86 @@ describe('Checkmk details: CPU and RAM (Ø 7 days), disk space', () => {
     const c = (await admin.post('/api/vm-sources/check', cmk).expect(200)).body;
     expect(c.ok).toBe(true);
     expect(calls.slice(sent).filter((x) => x.url.includes('/collections/services')).length).toBe(1);
+  });
+});
+
+describe('runs: progress, cancel, stuck runs, details kept between runs', () => {
+  let src = '';
+  const cmk = { name: 'Monitoring runs', kind: 'checkmk', config: { url: 'https://cmk.corp.example.com/prod', username: 'cmdb', details: true }, secrets: { apiToken: 'cmk-secret' } };
+  const lastRun = async () => (await pool.query('SELECT * FROM vm_run WHERE source_id = $1 ORDER BY started_at DESC LIMIT 1', [src])).rows[0];
+  const untilDone = async () => {
+    for (let i = 0; i < 100; i++) {
+      const r = await lastRun();
+      if (r && r.status !== 'running') return r;
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    throw new Error('run did not finish');
+  };
+  const svcCalls = (from: number, host: string) => calls.slice(from).filter((c) => c.url.includes(`/objects/host/${encodeURIComponent(host)}/`)).length;
+  beforeAll(async () => {
+    vmDeps.heartbeatMs = 100;
+    src = (await admin.post('/api/vm-sources', cmk).expect(201)).body.id;
+  });
+  afterAll(async () => {
+    state.cmkSlowMs = 0;
+    delete vmDeps.heartbeatMs;
+    delete vmDeps.detailsBudgetMs;
+    await admin.del(`/api/vm-sources/${src}`).expect(204);
+  });
+
+  it('fresh CPU / RAM / disk values are kept and not asked again; the ones that failed are tried again', async () => {
+    await run(src);
+    const sent = calls.length;
+    const r = await run(src);
+    expect(r.status).toBe('ok');
+    expect(svcCalls(sent, 'mucvmsql02.corp.example.com')).toBe(0);
+    expect(svcCalls(sent, 'mucvmcmk01')).toBe(1);
+    const o = (await observations('MUCVMSQL02')).find((x) => x.source_name === 'Monitoring runs');
+    expect(Object.fromEntries(o.data.facts)).toMatchObject({ 'CPU Ø 7 days': '20 % · now 23.5 %' });
+    expect(o.data.details.facts.length).toBeGreaterThan(0);
+  });
+
+  it('old values are read again, the oldest first – within the time per run', async () => {
+    await pool.query(`UPDATE vm_observation SET data = jsonb_set(data, '{details,at}', '"2020-01-01T00:00:00.000Z"') WHERE source_id = $1 AND name_key = 'MUCVMSQL02'`, [src]);
+    vmDeps.detailsBudgetMs = 0;
+    let sent = calls.length;
+    const none = await run(src);
+    expect(svcCalls(sent, 'mucvmsql02.corp.example.com')).toBe(0);
+    expect(none.warnings.join(' ')).toContain('have no values yet');
+    // the old values stay until they are read again
+    expect(Object.fromEntries((await observations('MUCVMSQL02')).find((x) => x.source_name === 'Monitoring runs').data.facts)).toMatchObject({ 'CPU Ø 7 days': '20 % · now 23.5 %' });
+    delete vmDeps.detailsBudgetMs;
+    sent = calls.length;
+    await run(src);
+    expect(svcCalls(sent, 'mucvmsql02.corp.example.com')).toBe(1);
+  });
+
+  it('the card shows the progress; "Cancel" stops a run – nothing of it is stored', async () => {
+    await admin.post(`/api/vm-sources/${src}/cancel`).expect(409);
+    await pool.query(`UPDATE vm_observation SET data = data - 'details' WHERE source_id = $1`, [src]);
+    state.cmkSlowMs = 400;
+    await admin.post(`/api/vm-sources/${src}/run`).expect(202);
+    await admin.post(`/api/vm-sources/${src}/run`).expect(409);
+    let progress = '';
+    for (let i = 0; i < 40 && !progress.startsWith('Checkmk: CPU'); i++) {
+      await new Promise((res) => setTimeout(res, 50));
+      const s = ((await admin.get('/api/vm-sources').expect(200)).body as VmSource[]).find((x) => x.id === src)!;
+      progress = s.last_run?.progress ?? '';
+    }
+    expect(progress).toMatch(/^Checkmk: CPU \/ RAM \/ disk \d+ \/ \d+ VMs$/);
+    expect((await admin.post(`/api/vm-sources/${src}/cancel`).expect(200)).body).toMatchObject({ cancelling: 1 });
+    const r = await untilDone();
+    expect(r).toMatchObject({ status: 'error', error: 'Cancelled by an administrator', progress: null });
+    state.cmkSlowMs = 0;
+  });
+
+  it('a run that stopped without finishing (restart) does not block the source', async () => {
+    const { rows } = await pool.query(`INSERT INTO vm_run (source_id, trigger, started_at, heartbeat_at) VALUES ($1, 'manual', now(), now() - interval '6 minutes') RETURNING id`, [src]);
+    const s = ((await admin.get('/api/vm-sources').expect(200)).body as VmSource[]).find((x) => x.id === src)!;
+    expect(s.last_run).toMatchObject({ id: rows[0].id, status: 'error' });
+    expect(s.last_run?.error).toContain('Interrupted');
+    // a run of an older version without heartbeat counts by its start
+    await pool.query(`INSERT INTO vm_run (source_id, trigger, started_at) VALUES ($1, 'manual', now() - interval '20 minutes')`, [src]);
+    expect((await run(src)).status).toBe('ok');
   });
 });

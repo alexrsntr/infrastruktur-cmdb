@@ -21,7 +21,7 @@ import { collectAzureVms } from './connectors/azure';
 import { collectCheckmkVms } from './connectors/checkmk';
 import { collectManageEngineVms } from './connectors/manageengine';
 import { collectRubrikVms } from './connectors/rubrik';
-import type { CollectResult, VmDeps } from './connectors/types';
+import type { CollectOptions, CollectResult, VmDeps } from './connectors/types';
 import { networkHint, VmSourceError } from './http';
 import { applyIgnoreRules, emptyStats, MergeContext, mergeFindings, type MergeStats } from './merge';
 import { loadVmSettings } from './settings';
@@ -54,9 +54,9 @@ export async function collectFindings(
   secrets: VmSourceSecrets,
   deps: VmDeps,
   probe = false,
-  vmNames?: Set<string>,
+  extra: Pick<CollectOptions, 'vmNames' | 'previousDetails' | 'progress' | 'cancelled'> = {},
 ): Promise<CollectResult> {
-  const opts = { settings, secrets, deps, probe, vmNames };
+  const opts: CollectOptions = { settings, secrets, deps, probe, ...extra };
   switch (source.kind) {
     case 'ad':
       return collectAdVms(source.config as unknown as AdVmConfig, opts);
@@ -80,12 +80,77 @@ export function describeError(err: unknown): string {
   return `${e?.message ?? String(err)}${hint ? `\nHint: ${hint}` : ''}`.slice(0, 2000);
 }
 
-const RUN_COLUMNS = 'id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, ignored, missing, warnings, error';
+const RUN_COLUMNS = 'id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, ignored, missing, warnings, error, progress';
+
+/**
+ * A run that still shows signs of life: it writes a heartbeat every 5 s. A run without heartbeat for 5 minutes
+ * (process restarted, crashed) is dead and no longer blocks the source. Use with the table alias r.
+ */
+export const RUN_ALIVE = `(r.status = 'running' AND coalesce(r.heartbeat_at, r.started_at) > now() - interval '5 minutes')`;
+
+/** Ends runs that are no longer alive (all, or those of one source) */
+export async function endDeadRuns(pool: Pool, sourceId: string | null = null): Promise<number> {
+  const { rowCount } = await pool.query(
+    `UPDATE vm_run r SET status = 'error', finished_at = now(), progress = NULL, error = 'Interrupted – the run stopped (e.g. restart of the web app) or was cancelled'
+     WHERE r.status = 'running' AND NOT ${RUN_ALIVE} AND ($1::uuid IS NULL OR r.source_id = $1)`,
+    [sourceId],
+  );
+  return rowCount ?? 0;
+}
+
+/** Heartbeat, progress and "cancel requested" of a running run */
+class RunControl {
+  cancelled = false;
+  private text: string | null = null;
+  private last = 0;
+  private writing = false;
+  private timer: ReturnType<typeof setInterval>;
+
+  constructor(
+    private pool: Pool,
+    private runId: string,
+    intervalMs = 5000,
+  ) {
+    this.timer = setInterval(() => void this.write(true), intervalMs);
+    this.timer.unref();
+    void this.write(true);
+  }
+
+  progress = (text: string) => {
+    this.text = text.slice(0, 300);
+    void this.write(false);
+  };
+
+  isCancelled = () => this.cancelled;
+
+  private async write(force: boolean) {
+    if (this.writing || (!force && Date.now() - this.last < 2000)) return;
+    this.writing = true;
+    this.last = Date.now();
+    try {
+      const { rows } = await this.pool.query<{ cancel_requested: boolean }>(
+        `UPDATE vm_run SET heartbeat_at = now(), progress = coalesce($2, progress) WHERE id = $1 AND status = 'running' RETURNING cancel_requested`,
+        [this.runId, this.text],
+      );
+      if (rows[0]?.cancel_requested) this.cancelled = true;
+    } catch {
+      // a missed heartbeat does not stop the run
+    } finally {
+      this.writing = false;
+    }
+  }
+
+  stop() {
+    clearInterval(this.timer);
+  }
+}
+
+const CANCELLED = 'Cancelled by an administrator';
 
 async function finishRun(pool: Pool, source: VmSourceRow, runId: string, trigger: string, stats: MergeStats, warnings: string[], error: string | null): Promise<VmRun> {
   const status = error ? 'error' : 'ok';
   const { rows } = await pool.query<VmRun>(
-    `UPDATE vm_run SET status = $2, finished_at = now(), found = $3, created = $4, linked = $5, review = $6, skipped = $7, missing = $8, warnings = $9, error = $10, ignored = $11
+    `UPDATE vm_run SET status = $2, finished_at = now(), found = $3, created = $4, linked = $5, review = $6, skipped = $7, missing = $8, warnings = $9, error = $10, ignored = $11, progress = NULL
      WHERE id = $1 RETURNING ${RUN_COLUMNS}`,
     [runId, status, stats.found, stats.created, stats.linked, stats.review, stats.skipped, stats.missing, warnings.slice(0, 50).map((w) => w.slice(0, 500)), error, stats.ignored],
   );
@@ -134,25 +199,37 @@ async function merge(pool: Pool, source: VmSourceRow, findings: VmFinding[], com
 /** Runs one source: ask it, store what it reports, merge onto the VMs. */
 export async function runVmSource(pool: Pool, config: Config, sourceId: string, trigger: 'manual' | 'schedule', deps: VmDeps = {}): Promise<VmRun> {
   const source = await loadSource(pool, sourceId);
-  const { rows: runs } = await pool.query<{ id: string }>('INSERT INTO vm_run (source_id, trigger) VALUES ($1, $2) RETURNING id', [sourceId, trigger]);
+  const { rows: runs } = await pool.query<{ id: string }>(`INSERT INTO vm_run (source_id, trigger, heartbeat_at, progress) VALUES ($1, $2, now(), 'Starting…') RETURNING id`, [sourceId, trigger]);
+  const control = new RunControl(pool, runs[0].id, deps.heartbeatMs);
   let stats: MergeStats = emptyStats();
   let warnings: string[] = [];
   let error: string | null = null;
   try {
     const settings = await loadVmSettings(pool);
-    // Checkmk reads CPU / RAM / disk per VM: only for the VMs the CMDB knows (and names that look like VMs)
-    let vmNames: Set<string> | undefined;
+    const extra: Pick<CollectOptions, 'vmNames' | 'previousDetails' | 'progress' | 'cancelled'> = { progress: control.progress, cancelled: control.isCancelled };
     if (source.kind === 'checkmk') {
+      // Checkmk reads CPU / RAM / disk per VM: only for the VMs the CMDB knows (and names that look like VMs) …
       const { rows } = await pool.query<{ name: string; fqdn: string | null }>(`SELECT name, fqdn FROM asset WHERE type = 'vm' AND status <> 'retired'`);
-      vmNames = new Set(rows.flatMap((r) => [normalizeVmName(r.name).key, normalizeVmName(r.fqdn).key]).filter(Boolean));
+      extra.vmNames = new Set(rows.flatMap((r) => [normalizeVmName(r.name).key, normalizeVmName(r.fqdn).key]).filter(Boolean));
+      // … and keeps the values of the last runs that are still fresh
+      const { rows: prev } = await pool.query<{ key: string; details: { at: string; facts: [string, string][] } }>(
+        `SELECT key, data->'details' AS details FROM vm_observation WHERE source_id = $1 AND jsonb_typeof(data->'details') = 'object'`,
+        [source.id],
+      );
+      extra.previousDetails = new Map(prev.map((p) => [p.key, p.details]));
     }
-    const result = await collectFindings(source, settings, vmSecretsOf(config, source.secrets_enc), deps, false, vmNames);
+    control.progress('Asking the source…');
+    const result = await collectFindings(source, settings, vmSecretsOf(config, source.secrets_enc), deps, false, extra);
+    if (control.cancelled) throw new VmSourceError(CANCELLED, 'query');
     warnings = [...result.warnings];
     if (result.partial) warnings.push('Incomplete read – VMs that were not reported this time are not marked as missing');
+    control.progress(`Merging ${result.found.length} findings…`);
     stats = await merge(pool, source, result.found, !result.partial, warnings);
   } catch (err) {
-    error = describeError(err);
+    error = control.cancelled ? CANCELLED : describeError(err);
     log.warn('vm inventory: run failed', { source: source.name, error: error.split('\n')[0] });
+  } finally {
+    control.stop();
   }
   return finishRun(pool, source, runs[0].id, trigger, stats, warnings, error);
 }
@@ -213,14 +290,14 @@ export async function runDueVmSources(pool: Pool, config: Config, deps: VmDeps =
     const { rows } = await lock.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_ID]);
     if (!rows[0].ok) return 0;
     try {
-      await pool.query(`UPDATE vm_run SET status = 'error', finished_at = now(), error = 'Interrupted (restart)' WHERE status = 'running' AND started_at < now() - interval '3 hours'`);
+      await endDeadRuns(pool);
       // new or changed ignore rules (e.g. the defaults of an update) also clean up what is already stored
       await applyIgnoreRulesIfChanged(pool).catch((err) => log.warn('vm inventory: ignore rules not applied', { error: (err as Error).message }));
       const { rows: due } = await pool.query<{ id: string }>(
         `SELECT s.id FROM vm_source s
          WHERE s.enabled AND s.kind <> 'push' AND s.schedule_hours > 0
            AND (s.last_run_at IS NULL OR s.last_run_at + make_interval(hours => s.schedule_hours) <= now())
-           AND NOT EXISTS (SELECT 1 FROM vm_run r WHERE r.source_id = s.id AND r.status = 'running' AND r.started_at > now() - interval '3 hours')
+           AND NOT EXISTS (SELECT 1 FROM vm_run r WHERE r.source_id = s.id AND ${RUN_ALIVE})
          ORDER BY s.last_run_at NULLS FIRST`,
       );
       for (const s of due) await runVmSource(pool, config, s.id, 'schedule', deps);

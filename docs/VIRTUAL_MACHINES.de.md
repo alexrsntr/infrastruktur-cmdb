@@ -137,6 +137,16 @@ Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz lau
 Google → Google Cloud), ergänzt um den Objekttyp in Rubrik (vSphere-VM, Hyper-V-VM, Azure-VM, GCP-Instanz). Die genauen
 Feldnamen (`properties.detectedProperties`) werden vorab im Resource Graph Explorer geprüft.
 
+## Läufe
+
+- Während eine Quelle läuft, zeigt ihre Karte den Fortschritt (z. B. „Checkmk: CPU / RAM / disk 340 / 1100 VMs“)
+  und einen Button **Cancel**. Von einem abgebrochenen Lauf wird nichts gespeichert.
+- Ein Lauf schreibt alle paar Sekunden ein Lebenszeichen. Fehlt es 5 Minuten lang (z. B. nach einem Neustart der
+  Web-App), gilt der Lauf als abgebrochen und blockiert „Run now“ nicht mehr.
+- Checkmk: CPU, RAM und Plattenplatz werden pro Lauf höchstens 8 Minuten abgefragt. Werte jünger als 20 Stunden
+  bleiben, die ältesten werden zuerst erneuert; der Rest folgt im nächsten Lauf. Bis dahin behält die VM ihre
+  letzten Werte.
+
 ## Netzwerk und Sicherheit
 
 - Die Web-App erreicht On-Prem-Systeme über das Firmennetz (VNet-Integration, VPN/ExpressRoute).
