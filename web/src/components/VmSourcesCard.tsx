@@ -228,7 +228,7 @@ export function VmSourcesCard({ asset }: { asset: Asset }) {
                     <div style={{ fontWeight: 700 }}>Not in {meta.tool}</div>
                     <div style={{ fontSize: 13 }}>{chips![s].note ?? 'Not found'}</div>
                     <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
-                      {s === 'backup' ? 'Not needed? Set “Backup enabled” to No.' : s === 'patch' ? 'Not needed? Tick “Excluded from patch management”.' : s === 'cloud' && chips![s].category === 'arc' ? 'Not needed? Tick “Not in Azure Arc on purpose”.' : null}
+                      {s === 'backup' ? 'Not needed? Set “Backup enabled” to No.' : s === 'patch' ? 'Not needed? Tick “Excluded from patch management”.' : s === 'monitoring' ? 'Not needed? Tick “Not monitored on purpose”.' : s === 'cloud' && chips![s].category === 'arc' ? 'Not needed? Tick “Not in Azure Arc on purpose”.' : null}
                     </div>
                   </div>
                 </Space>

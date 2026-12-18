@@ -7,6 +7,7 @@ import type { LdapClientLike } from '../server/discovery/ad';
 import { ldapHint, ouPath } from '../server/vms/connectors/ad';
 import { RESOURCE_GRAPH_URL } from '../server/vms/connectors/azure';
 import { collectRubrikVms, mapRubrik } from '../server/vms/connectors/rubrik';
+import { checkmkSite, mapCheckmk } from '../server/vms/connectors/checkmk';
 import { tlsTrustOptions, type HttpRequest, type HttpResponse } from '../server/vms/http';
 import type { NetProbe } from '../server/vms/check';
 import { applyIgnoreRulesIfChanged, runDueVmSources } from '../server/vms/service';
@@ -78,7 +79,9 @@ const arcMachine = (name: string, extra: Record<string, unknown> = {}, det: Reco
     ...extra,
   },
 });
-const state = { zohoRefresh: 'refresh-ok', azureForbidden: false };
+const state = { zohoRefresh: 'refresh-ok', azureForbidden: false, cmkOld: false };
+const CMK_API = 'https://cmk.corp.example.com/prod/check_mk/api/1.0/domain-types/host/collections/all?';
+const cmkHost = (id: string, ext: Record<string, unknown>) => ({ domainType: 'host', id, title: id, links: [], members: {}, extensions: { name: id, has_been_checked: 1, ...ext } });
 
 async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
   calls.push(req);
@@ -171,6 +174,21 @@ async function fakeHttp(req: HttpRequest): Promise<HttpResponse> {
     }
     if (q.includes('azureNativeVirtualMachines')) return ok({ errors: [{ message: 'Cannot query field "azureNativeVirtualMachines" on type "Query".' }] });
     if (q.includes('gcpNativeGceInstances')) return ok({ data: { gcpNativeGceInstances: { pageInfo: { hasNextPage: false }, edges: [] } } });
+  }
+  if (req.url.startsWith(CMK_API)) {
+    if (req.headers?.authorization !== 'Bearer cmdb cmk-secret') return ok({ title: 'Unauthorized', status: 401, detail: 'Wrong credentials' }, 401);
+    if (state.cmkOld && req.url.includes('columns=filename')) return ok({ title: 'Bad request', status: 400, detail: "Unknown column 'filename'" }, 400);
+    return ok({
+      domainType: 'host',
+      id: 'host',
+      value: [
+        cmkHost('mucvmsql02.corp.example.com', { address: '10.10.20.32', state: 0, last_state_change: Math.floor(Date.now() / 1000) - 40 * 86400, last_check: Math.floor(Date.now() / 1000) - 60, num_services_crit: 0, num_services_warn: 1, num_services_unknown: 0, labels: { 'cmk/os_family': 'windows', 'cmk/os_name': 'Microsoft Windows Server 2019 Datacenter' }, filename: '/wato/muc/servers/hosts.mk' }),
+        cmkHost('MUCVMMES01', { address: '10.10.20.31', state: 1, last_state_change: Math.floor(Date.now() / 1000) - 3 * 86400, plugin_output: 'CRIT - 10.10.20.31: Host unreachable', num_services_crit: 1, labels: { 'cmk/vsphere_object': 'vm' }, filename: '/wato/hosts.mk' }),
+        cmkHost('mucvmcmk01', { address: '10.10.20.77', state: 0, labels: { 'cmk/vsphere_object': 'vm', 'cmk/os_family': 'linux' } }),
+        cmkHost('HAMVMPEND01', { address: '10.30.1.5', state: 0, has_been_checked: 0 }),
+        cmkHost('muc-printer-07', { address: '10.10.99.7', state: 0 }),
+      ],
+    });
   }
   return ok({ error: `unexpected ${req.method ?? 'GET'} ${req.url}` }, 404);
 }
@@ -932,5 +950,105 @@ describe('ignore automatically (Databricks, Kubernetes nodes …)', () => {
     await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'owner', match: 'x', label: 'x' }] }).expect(400);
     await admin.put('/api/vm-settings', { ...s, ignoreRules: [{ field: 'tag', match: 'Vendor=(Databricks', label: 'tags are plain text' }] }).expect(200);
     await editor.put('/api/vm-settings', s).expect(403);
+  });
+});
+
+describe('Checkmk (monitoring)', () => {
+  let src = '';
+  const cmk = { name: 'Monitoring', kind: 'checkmk', config: { url: 'https://cmk.corp.example.com/prod/', username: 'cmdb' }, secrets: { apiToken: 'cmk-secret' } };
+  afterAll(async () => {
+    state.cmkOld = false;
+    if (src) await admin.del(`/api/vm-sources/${src}`).expect(204);
+  });
+
+  it('understands the site address in every usual form and maps host state, services and folder', () => {
+    for (const u of ['https://cmk.example.com/prod', 'https://cmk.example.com/prod/', 'https://cmk.example.com/prod/check_mk/', 'https://cmk.example.com/prod/check_mk/api/1.0'])
+      expect(checkmkSite(u)).toBe('https://cmk.example.com/prod');
+    const now = Math.floor(Date.now() / 1000);
+    const down = mapCheckmk({ name: 'mucvmmes01.corp.example.com', address: '10.1.1.1', state: 1, has_been_checked: 1, last_state_change: now - 2 * 86400, num_services_crit: 2, num_services_warn: 0, num_services_unknown: 1, labels: { 'cmk/vsphere_object': 'vm' }, filename: '/wato/muc/hosts.mk', plugin_output: 'CRIT - timeout' }, { settings: DEFAULT_VM_SETTINGS }, 'https://cmk.example.com/prod');
+    expect(down).toMatchObject({ key: 'mucvmmes01.corp.example.com', category: 'monitoring', fqdn: 'mucvmmes01.corp.example.com', ip: '10.1.1.1', virtual: true, platform: 'VMware vSphere', power: null, health: 'warn', stale: false });
+    expect(down.health_note).toMatch(/^Host DOWN since/);
+    expect(Object.fromEntries(down.facts!)).toMatchObject({ Services: '2 CRIT · 1 UNKNOWN', Folder: 'muc', Output: 'CRIT - timeout' });
+    expect(down.url).toBe('https://cmk.example.com/prod/check_mk/view.py?view_name=host&host=mucvmmes01.corp.example.com');
+    const longDown = mapCheckmk({ name: 'X', state: 2, last_state_change: now - 400 * 86400 }, { settings: DEFAULT_VM_SETTINGS }, 'https://cmk.example.com/prod');
+    expect(longDown).toMatchObject({ health: 'warn', stale: true, virtual: null });
+    const up = mapCheckmk({ name: 'MUCVMWEB01', state: 0, num_services_crit: 0, num_services_warn: 0, num_services_unknown: 0, labels: { 'cmk/os_family': 'linux' }, filename: '/wato/hosts.mk' }, { settings: DEFAULT_VM_SETTINGS }, 'https://cmk.example.com/prod');
+    expect(up).toMatchObject({ health: 'ok', power: 'on', os: 'Linux', stale: false });
+    expect(Object.fromEntries(up.facts!)).toMatchObject({ Services: 'all OK', Folder: 'Main' });
+  });
+
+  it('needs the site address and an automation user', async () => {
+    await admin.post('/api/vm-sources', { ...cmk, config: { url: 'https://cmk.corp.example.com', username: 'cmdb' } }).expect(400);
+    await admin.post('/api/vm-sources', { ...cmk, config: { url: 'http://cmk.corp.example.com/prod', username: 'cmdb' } }).expect(400);
+    await admin.post('/api/vm-sources', { ...cmk, config: { url: 'https://cmk.corp.example.com/prod' } }).expect(400);
+    await editor.post('/api/vm-sources', cmk).expect(403);
+  });
+
+  it('"Check connection" signs in as the automation user and reads the hosts', async () => {
+    const r = (await admin.post('/api/vm-sources/check', cmk).expect(200)).body;
+    expect(r.ok).toBe(true);
+    expect(r.target).toBe('cmk.corp.example.com:443');
+    expect(r.count).toBe(5);
+    const bad = (await admin.post('/api/vm-sources/check', { ...cmk, secrets: { apiToken: 'wrong' } }).expect(200)).body;
+    expect(bad.ok).toBe(false);
+    expect(bad.steps.find((st: { key: string }) => st.key === 'auth')).toMatchObject({ status: 'failed' });
+    expect(bad.steps.find((st: { key: string }) => st.key === 'auth').hint).toContain('Automation user or automation secret is wrong');
+  });
+
+  it('a run links monitored VMs, creates new ones by name pattern and leaves other devices alone', async () => {
+    src = (await admin.post('/api/vm-sources', cmk).expect(201)).body.id;
+    const sent = calls.length;
+    const r = await run(src);
+    expect(r).toMatchObject({ status: 'ok', found: 5 });
+    const req = calls.slice(sent).find((c) => c.url.startsWith(CMK_API))!;
+    expect(req.headers?.authorization).toBe('Bearer cmdb cmk-secret');
+    expect(req.url).toContain('columns=num_services_crit');
+    expect((await observations('MUCVMSQL02')).find((o) => o.source_name === 'Monitoring')).toMatchObject({ state: 'linked', category: 'monitoring' });
+    expect((await observations('MUCVMMES01')).find((o) => o.source_name === 'Monitoring')).toMatchObject({ state: 'linked' });
+    expect(await vmByName('MUCVMCMK01')).toMatchObject({ type: 'vm' });
+    expect((await observations('MUC-PRINTER-07'))[0]).toMatchObject({ state: 'skipped' });
+    // the secret is stored encrypted and never returned
+    const listed = ((await admin.get('/api/vm-sources').expect(200)).body as VmSource[]).find((x) => x.id === src)!;
+    expect(listed.secrets_set).toEqual(['apiToken']);
+    expect(JSON.stringify(listed)).not.toContain('cmk-secret');
+  });
+
+  it('the VM list shows the monitoring chip and the gaps "not monitored" and "host down"', async () => {
+    const l = await list();
+    expect(l.active_categories).toContain('monitoring');
+    const sql = l.items.find((i) => i.name === 'MUCVMSQL02')!;
+    expect(sql.chips.monitoring).toMatchObject({ category: 'monitoring', state: 'ok' });
+    const mes = l.items.find((i) => i.name === 'MUCVMMES01')!;
+    expect(mes.chips.monitoring.state).toBe('warn');
+    expect(mes.gaps).toContain('monitoring_warn');
+    const unmonitored = l.items.find((i) => !i.gaps.includes('gone') && i.chips.monitoring.state === 'missing')!;
+    expect(unmonitored.gaps).toContain('monitoring_missing');
+    expect(l.counts.monitoring_missing).toBeGreaterThan(0);
+    // "not monitored on purpose" removes the gap
+    const current = (await admin.get(`/api/assets/${unmonitored.id}`).expect(200)).body;
+    await admin.put(`/api/assets/${unmonitored.id}`, { ...current, attributes: { ...(current.attributes ?? {}), monitoring_exempt: true } }).expect(200);
+    const again = (await list()).items.find((i) => i.id === unmonitored.id)!;
+    expect(again.chips.monitoring.state).toBe('na');
+    expect(again.gaps).not.toContain('monitoring_missing');
+    // the device page has a card for Checkmk with the facts and a link into Checkmk
+    const mesId = mes.id;
+    const page = (await viewer.get(`/api/vms/${mesId}/sources`).expect(200)).body;
+    const card = page.observations.find((o: VmObservation) => o.category === 'monitoring');
+    expect(card.data.url).toBe('https://cmk.corp.example.com/prod/check_mk/view.py?view_name=host&host=MUCVMMES01');
+    expect(card.data.health_note).toMatch(/^Host DOWN/);
+  });
+
+  it('a wrong secret fails with a hint; an older Checkmk without some columns still works', async () => {
+    const wrong = await admin.put(`/api/vm-sources/${src}`, { ...cmk, secrets: { apiToken: 'wrong' } }).expect(200);
+    expect(wrong.body.secrets_set).toEqual(['apiToken']);
+    const failed = await run(src);
+    expect(failed.status).toBe('error');
+    expect(failed.error).toContain('Automation user or automation secret is wrong');
+    await admin.put(`/api/vm-sources/${src}`, cmk).expect(200);
+    state.cmkOld = true;
+    const old = await run(src);
+    expect(old.status).toBe('ok');
+    expect(old.warnings.join(' ')).toContain('only name, address and state');
+    state.cmkOld = false;
   });
 });

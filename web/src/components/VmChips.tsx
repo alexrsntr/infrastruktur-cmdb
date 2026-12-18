@@ -2,7 +2,7 @@
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Card, Tag, Tooltip } from 'antd';
-import { ApartmentOutlined, CheckCircleFilled, ClockCircleFilled, CloseCircleFilled, CloudOutlined, DeploymentUnitOutlined, QuestionCircleOutlined, SafetyCertificateOutlined, SaveOutlined, WarningFilled } from '@ant-design/icons';
+import { ApartmentOutlined, CheckCircleFilled, ClockCircleFilled, CloseCircleFilled, CloudOutlined, DeploymentUnitOutlined, MonitorOutlined, QuestionCircleOutlined, SafetyCertificateOutlined, SaveOutlined, WarningFilled } from '@ant-design/icons';
 import { VM_CATEGORY_META, VM_GAPS, type VmCategory, type VmChip, type VmChipState, type VmGap, type VmListResponse } from '../../../shared/vms';
 import { http } from '../lib/api';
 import { STATUS } from '../theme';
@@ -14,6 +14,7 @@ export const VM_CATEGORY_ICONS: Record<VmCategory, React.ReactNode> = {
   azure: <CloudOutlined />,
   patch: <SafetyCertificateOutlined />,
   backup: <SaveOutlined />,
+  monitoring: <MonitorOutlined />,
   other: <QuestionCircleOutlined />,
 };
 
@@ -97,6 +98,7 @@ export function VmAttentionCard() {
       ['backup_missing', c.backup_missing ?? 0, 'VMs not in backup', STATUS.bad],
       ['arc_missing', c.arc_missing ?? 0, 'VMs not in Azure Arc', STATUS.warn],
       ['patch_missing', c.patch_missing ?? 0, 'VMs without patch agent', STATUS.warn],
+      ['monitoring_missing', c.monitoring_missing ?? 0, 'VMs not monitored', STATUS.warn],
       ['gone', c.gone ?? 0, 'VMs probably deleted (stale entries only)', STATUS.idle],
     ] as [string, number, string, string][]
   ).filter(([, n]) => n > 0);

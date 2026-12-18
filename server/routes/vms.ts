@@ -86,6 +86,12 @@ const configSchemas: Record<VmSourceKind, z.ZodType<Record<string, unknown>>> = 
     objectTypes: z.array(z.enum(RUBRIK_OBJECT_TYPES)).min(1).default(['vsphere', 'hyperv', 'azure', 'gcp']),
     caPem: pem,
   }),
+  checkmk: z.object({
+    // the site address: https://monitoring.example.com/mysite
+    url: httpsUrl.refine((u) => /^https:\/\/[^/]+\/[^/\s]+/i.test(u), 'Expected the address of the Checkmk site, e.g. https://monitoring.example.com/mysite'),
+    username: reqText(100),
+    caPem: pem,
+  }),
   push: z.object({ category: z.enum(VM_CATEGORIES).default('other') }),
 };
 
@@ -141,7 +147,7 @@ function readableSecrets(config: Config, enc: string | null): VmSourceSecrets {
 
 /** Same destination (URL / tenant / client) as the stored source – otherwise its secrets are not used */
 function sameTarget(stored: Record<string, unknown>, next: Record<string, unknown>): boolean {
-  const keys = ['url', 'baseUrl', 'accountsUrl', 'tenantId', 'clientId', 'bindDn'];
+  const keys = ['url', 'baseUrl', 'accountsUrl', 'tenantId', 'clientId', 'bindDn', 'username'];
   return keys.every((k) => String(stored[k] ?? '').trim().toLowerCase() === String(next[k] ?? '').trim().toLowerCase());
 }
 
@@ -168,12 +174,13 @@ export function vmChips(
   const platform = (vm.attributes.platform as string | undefined) ?? present.find((o) => o.data.platform)?.data.platform ?? null;
   const os = vm.os ?? present.find((o) => o.data.os)?.data.os ?? null;
   const isAzure = platform === 'Azure' || present.some((o) => o.category === 'azure');
-  const slotCategory: Record<VmChipSlot, VmCategory> = { ad: 'ad', cloud: isAzure ? 'azure' : 'arc', patch: 'patch', backup: 'backup' };
+  const slotCategory: Record<VmChipSlot, VmCategory> = { ad: 'ad', cloud: isAzure ? 'azure' : 'arc', patch: 'patch', backup: 'backup', monitoring: 'monitoring' };
   const expected: Record<VmChipSlot, boolean> = {
     ad: active.has('ad') && isWindows(os),
     cloud: isAzure ? active.has('azure') : active.has('arc') && vm.attributes.arc_exempt !== true,
     patch: active.has('patch') && vm.attributes.patch_exempt !== true,
     backup: active.has('backup') && vm.attributes.backup !== false,
+    monitoring: active.has('monitoring') && vm.attributes.monitoring_exempt !== true,
   };
   const chips = {} as Record<VmChipSlot, VmChip>;
   const gaps: VmGap[] = [];

@@ -372,6 +372,7 @@ export const ASSET_TYPES = {
       { key: 'platform', label: 'Platform', type: 'select', options: ['VMware vSphere', 'Hyper-V', 'HPE VM Essentials', 'Azure', 'Google Cloud', 'Other'] },
       { key: 'arc_exempt', label: 'Not in Azure Arc on purpose', type: 'boolean' },
       { key: 'patch_exempt', label: 'Excluded from patch management', type: 'boolean' },
+      { key: 'monitoring_exempt', label: 'Not monitored on purpose', type: 'boolean' },
     ],
   },
   ups: {

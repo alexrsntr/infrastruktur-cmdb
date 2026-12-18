@@ -2,7 +2,7 @@
 
 > Status: **Phasen 1–3 umgesetzt** (auf `main`):
 > - Fundament
-> - Konnektoren AD, Azure Arc / Azure, ManageEngine (Cloud und On-Prem), Rubrik Security Cloud, Push-API
+> - Konnektoren AD, Azure Arc / Azure, ManageEngine (Cloud und On-Prem), Rubrik Security Cloud, Checkmk, Push-API
 > - Lücken und Hinweise
 >
 > Einrichtung und Fehlerbehebung: [VIRTUAL_MACHINES.md](VIRTUAL_MACHINES.md) · Testanleitung: [VIRTUAL_MACHINES-TEST.de.md](VIRTUAL_MACHINES-TEST.de.md)
@@ -20,6 +20,7 @@ wenige zentrale Tools abgefragt, die zusammen fast alle VMs kennen:
 | **Azure** | native Azure-VMs mit Größe, Region, Subscription, Tags, Power-State |
 | **Patch-Management** (ManageEngine Endpoint Central / Patch Manager Plus) | Agent, letzter Kontakt, fehlende Patches, OS, IP |
 | **Backup** (Rubrik Security Cloud) | geschützte VMs je Plattform (vSphere, Hyper-V, Azure, GCP …), SLA, letzter Snapshot |
+| **Monitoring** (Checkmk ab 2.0) | überwachte Hosts, Host-Status (UP/DOWN), Service-Probleme, Ordner |
 
 Die CMDB fragt diese Quellen regelmäßig ab und **führt die Funde über den Namen zu genau einem VM-Eintrag zusammen**.
 **Jede Quelle zählt gleich:** Wo eine VM zuerst auftaucht, wird sie einmal angelegt. Alle anderen Quellen werden ihr
@@ -111,6 +112,7 @@ Daraus folgen zwei Regeln, beide in den Einstellungen anpassbar:
 | Active Directory | Windows-VMs |
 | Azure Arc | alle VMs außerhalb von Azure, außer „von Arc ausgenommen“ |
 | Azure | native Azure-VMs |
+| Monitoring (Checkmk) | alle VMs, außer „bewusst nicht überwacht“ (nur wenn eine Checkmk-Quelle eingerichtet ist) |
 
 Anzeige: als farbige Chips in der Liste (gefunden · veraltet · fehlt · nicht erwartet), als Kacheln oben auf der Seite
 und später als Einträge in „Needs attention“ auf der Startseite.
@@ -127,6 +129,7 @@ Die Netzwerkzugriffe sind für Tests austauschbar, damit die Tests ohne Netz lau
 | ManageEngine (Cloud) | REST `/api/1.4/som/computers`, `/api/1.4/patch/allsystems` | Zoho OAuth (Refresh-Token, regionale Domain), nur `READ`-Scopes |
 | ManageEngine (On-Prem) | dieselbe REST-API am eigenen Server | API-Token eines Benutzers mit Leserechten |
 | Rubrik Security Cloud | GraphQL `https://<org>.my.rubrik.com/api/graphql` | Service-Account (Client-ID/Secret) mit Nur-Lese-Rolle |
+| Checkmk (ab 2.0, alle Editionen) | REST `https://<server>/<site>/check_mk/api/1.0/domain-types/host/collections/all` (Host-Status per Livestatus-Spalten) | Automation-User mit Secret, Rolle, die alle Hosts sieht |
 | optional: Push-API | Eigene Skripte melden VMs, die in keinem zentralen Tool stehen | API-Token der CMDB |
 
 **Plattform ohne Hypervisor-Abfrage:** Die Plattform wird aus dem Hardware-Hersteller und -Modell in Azure Arc abgeleitet
@@ -142,6 +145,7 @@ Feldnamen (`properties.detectedProperties`) werden vorab im Resource Graph Explo
   - immer `management.azure.com` (Arc und Azure-VMs)
   - je nach Variante die ManageEngine-Cloud
   - die Rubrik-Security-Cloud-Adresse
+  - der Checkmk-Server (443, meist im Firmennetz, also über die VNet-Integration)
 - Zugangsdaten werden AES-256-GCM-verschlüsselt gespeichert und nie zurückgegeben oder geloggt.
 - Nur Admins dürfen Quellen anlegen. Automatische Anlagen stehen im Audit-Log mit der Quelle als Auslöser.
 - Die TLS-Prüfung ist immer aktiv. Für interne CAs wird ein CA-Zertifikat hinterlegt, statt die Prüfung abzuschalten.

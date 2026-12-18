@@ -8,6 +8,7 @@ One entry per virtual machine – merged by name from the tools that already kno
 | **Azure Arc & Azure VMs** (Azure Resource Graph) | Arc-enabled servers (status, hardware → platform, cores, RAM, IP) and native Azure VMs (size, power state, IP) |
 | **Patch management** (ManageEngine Endpoint Central / Patch Manager Plus, cloud or on-premises) | agent, last contact, missing patches |
 | **Backup** (Rubrik Security Cloud) | protected VMs per platform, SLA domain, newest snapshot |
+| **Monitoring** (Checkmk 2.0 or newer, REST API) | monitored hosts, host state (UP / DOWN), service problems, folder |
 | **Push API** | anything else – your own script reports VMs with an API token |
 
 The hypervisors (VMware, Hyper-V, HPE VM Essentials) are **not** queried one by one: the platform is derived
@@ -50,7 +51,7 @@ Rules (name pattern, plant code letters, "outdated after" days, backup age, plat
 **VMs → Sources & review → Rules**.
 
 **Exceptions** per VM (device fields): *Backup enabled = No*, *Excluded from patch management*,
-*Not in Azure Arc on purpose* – the VM then no longer shows that gap.
+*Not in Azure Arc on purpose*, *Not monitored on purpose* – the VM then no longer shows that gap.
 
 ## Setting up the sources
 
@@ -119,6 +120,25 @@ are not available, only names are read. For vSphere, Hyper-V and Nutanix the loc
 and Rubrik cluster) is read as well – it tells two objects with the same name apart. If the schema does not know these
 fields, they are left out without a warning.
 
+### Monitoring (Checkmk)
+
+1. Checkmk → *Setup → Users → Add user*: e.g. `cmdb`, tick **Automation secret for machine accounts** and let
+   Checkmk generate the secret. Role: one that may see all hosts (Administrator, or a role with
+   *See all host and services*) – a user with contact groups only sees their hosts.
+2. Source: **site URL** = the address you open Checkmk with, up to the site name, e.g.
+   `https://monitoring.example.com/mysite` (with distributed monitoring: the central site – it answers for the
+   remote sites as well), automation user and secret. A pasted API address (`…/check_mk/api/1.0`) works too.
+3. Outbound HTTPS (443) from the web app to the Checkmk server; CA certificate if it uses an internal CA
+   (*Trust this certificate* in *Check connection*).
+
+One request per run reads the hosts with their state (`GET …/check_mk/api/1.0/domain-types/host/collections/all`,
+read only). Hosts are merged by name like every other source: VMs are linked or created, other devices with the
+same name are linked, everything else lands under *Not VMs*. The chip **Mon** is green for UP, orange for
+DOWN / UNREACHABLE / not checked yet (gap *Monitoring: host down*), red when a VM is missing in Checkmk
+(gap *Not monitored*). A host that is down for longer than *outdated after* days counts as stale. The label
+`cmk/vsphere_object:vm` marks a host as a VMware VM; `cmk/os_name` gives the operating system. Older versions
+that do not know every column are read with name, address and state only (warning of the run).
+
 ### Push API
 
 Create a source of kind *Push API* and an API token with role *Editor* **without plant restriction**, then send the complete list:
@@ -143,6 +163,7 @@ curl -X PUT -H "Authorization: Bearer cmdb_…" -H "Content-Type: application/js
 | ManageEngine server (on-premises) | 8383 | patch management |
 | `*.manageengine.eu` / `accounts.zoho.eu` (your data centre) | 443 | patch management cloud |
 | `<organisation>.my.rubrik.com` | 443 | backup |
+| Checkmk server | 443 | monitoring |
 
 Behind an HTTP proxy (e.g. local test in the company network): start Node.js with `NODE_USE_ENV_PROXY=1` and
 `HTTPS_PROXY=…`.
@@ -165,6 +186,9 @@ Behind an HTTP proxy (e.g. local test in the company network): start Node.js wit
 | ManageEngine 401 / 403 | token or scopes | READ scopes / API permission of the user |
 | ManageEngine 404 | wrong URL | console address, API 1.4 |
 | Rubrik sign-in failed | secret rotated / account deleted | new secret |
+| Checkmk 401 | automation user or secret wrong | Setup → Users → the user → automation secret |
+| Checkmk 404 | URL without the site, or Checkmk older than 2.0 | `https://server/<site>` |
+| Checkmk: *no hosts visible* | the user only sees the hosts of its contact groups | a role that sees all hosts |
 | Backup card shows *This source knows the VM twice* | two Rubrik objects with the same name (Hyper-V replica, host registered via SCVMM and directly, …) | compare *Location*; remove the duplicate registration in Rubrik or exclude the replica from the SLA |
 | Device page: *Patch management: no data yet* | the source never delivered (e.g. Zoho *invalid_code*) | see the error on the card and under Runs, *Check connection* |
 | Warning *field … missing* | product / build uses other field names | check *Raw data*, the VMs are merged anyway |
@@ -174,4 +198,6 @@ Runs, warnings and errors: **VMs → Sources & review → Runs**. Every run and 
 ## Data and rollback
 
 Tables `vm_source`, `vm_run`, `vm_observation` (migration `027_vm_inventory`). Older versions ignore them, so
-going back to an earlier image is safe; VMs that were created stay normal devices.
+going back to an earlier image is safe; VMs that were created stay normal devices. Before going back to a version
+without Checkmk (older than migration `031_vm_checkmk`), delete the Checkmk source – older versions do not know
+its findings.

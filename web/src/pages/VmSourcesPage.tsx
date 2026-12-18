@@ -60,7 +60,7 @@ import { PageHeader } from '../components/PageHeader';
 import { SectionHead } from '../components/PageParts';
 import { VM_CATEGORY_ICONS } from '../components/VmChips';
 
-const KIND_CATEGORY: Record<VmSourceKind, VmCategory> = { ad: 'ad', azure: 'arc', manageengine: 'patch', rubrik: 'backup', push: 'other' };
+const KIND_CATEGORY: Record<VmSourceKind, VmCategory> = { ad: 'ad', azure: 'arc', manageengine: 'patch', rubrik: 'backup', checkmk: 'monitoring', push: 'other' };
 
 /** VM inventory: sources (administrators) and the findings that need a decision */
 export function VmSourcesPage() {
@@ -148,10 +148,10 @@ function Sources() {
         <Card style={{ marginBottom: 20 }}>
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="No source yet. Start with Active Directory and Azure Arc – they know almost every VM. Then add patch management and backup to see the gaps."
+            description="No source yet. Start with Active Directory and Azure Arc – they know almost every VM. Then add patch management, backup and monitoring to see the gaps."
           >
             <Space wrap>
-              {(['ad', 'azure', 'manageengine', 'rubrik'] as VmSourceKind[]).map((k) => (
+              {(['ad', 'azure', 'manageengine', 'rubrik', 'checkmk'] as VmSourceKind[]).map((k) => (
                 <Button key={k} icon={VM_CATEGORY_ICONS[KIND_CATEGORY[k]]} onClick={() => setEditing({ kind: k })}>
                   {VM_SOURCE_KIND_META[k].label}
                 </Button>
@@ -244,6 +244,8 @@ function sourceSummary(s: VmSource): string {
       return `${c.product === 'patch_manager_plus' ? 'Patch Manager Plus' : 'Endpoint Central'} · ${c.variant === 'onprem' ? 'on-premises' : 'cloud'} · ${String(c.baseUrl ?? '')}`;
     case 'rubrik':
       return `Rubrik Security Cloud · ${String(c.url ?? '')}`;
+    case 'checkmk':
+      return `Checkmk · ${String(c.url ?? '')} · automation user ${String(c.username ?? '')}`;
     case 'push':
       return `Push API · counts as ${VM_CATEGORY_META[(c.category as VmCategory) ?? 'other'].tool}`;
   }
@@ -317,10 +319,11 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
       azure: { auth: 'managed_identity', includeArc: true, includeAzureVms: true, subscriptions: [] },
       manageengine: { variant: 'cloud', product: 'endpoint_central', baseUrl: 'https://endpointcentral.manageengine.eu', accountsUrl: 'https://accounts.zoho.eu', patchStatus: true },
       rubrik: { url: 'https://', objectTypes: ['vsphere', 'hyperv', 'azure', 'gcp'] },
+      checkmk: { url: 'https://', username: 'cmdb' },
       push: { category: 'other' },
     };
     return {
-      name: s?.name ?? (kind === 'azure' ? 'Azure Arc & Azure VMs' : kind === 'manageengine' ? 'Patch management' : kind === 'rubrik' ? 'Backup (Rubrik)' : ''),
+      name: s?.name ?? (kind === 'azure' ? 'Azure Arc & Azure VMs' : kind === 'manageengine' ? 'Patch management' : kind === 'rubrik' ? 'Backup (Rubrik)' : kind === 'checkmk' ? 'Monitoring (Checkmk)' : ''),
       enabled: s?.enabled ?? true,
       auto_create: s?.auto_create ?? true,
       schedule_hours: s?.schedule_hours ?? 6,
@@ -620,6 +623,30 @@ function SourceModal({ state, onClose }: { state: { kind: VmSourceKind; source?:
             <Form.Item name={['config', 'objectTypes']} label="Object types">
               <Checkbox.Group options={RUBRIK_OBJECT_TYPES.map((t) => ({ value: t, label: RUBRIK_OBJECT_TYPE_META[t].label }))} />
             </Form.Item>
+            {caField}
+          </>
+        )}
+
+        {kind === 'checkmk' && (
+          <>
+            <Form.Item
+              name={['config', 'url']}
+              label="Checkmk site URL"
+              rules={[{ required: true, pattern: /^https:\/\/[^/\s]+\/[^/\s]+/i, message: 'The address of the site, e.g. https://monitoring.example.com/mysite' }]}
+              extra="The address you open Checkmk with, up to the site name – e.g. https://monitoring.example.com/mysite. With distributed monitoring: the central site."
+            >
+              <Input placeholder="https://monitoring.example.com/mysite" />
+            </Form.Item>
+            <Row gutter={16}>
+              <Col xs={24} md={12}>
+                <Form.Item name={['config', 'username']} label="Automation user" rules={[{ required: true }]} extra="Setup → Users → Add user → “Automation secret for machine accounts”">
+                  <Input placeholder="cmdb" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={12}>
+                {secret('apiToken', 'Automation secret')}
+              </Col>
+            </Row>
             {caField}
           </>
         )}
