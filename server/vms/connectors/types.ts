@@ -10,6 +10,10 @@ export interface VmDeps {
   azureToken?: (cfg: import('../../../shared/vms').AzureVmConfig, secrets: VmSourceSecrets) => Promise<string>;
   /** DNS / TCP / TLS checks of "Check connection" */
   netProbe?: import('../check').NetProbe;
+  /** time per run for per-VM details (default 8 minutes) */
+  detailsBudgetMs?: number;
+  /** how often a run writes its heartbeat and looks for "cancel" (default 5 s) */
+  heartbeatMs?: number;
 }
 
 export interface CollectOptions {
@@ -20,6 +24,12 @@ export interface CollectOptions {
   probe?: boolean;
   /** names (normalised) of the VMs in the CMDB – sources that read per-VM details only ask for these */
   vmNames?: Set<string>;
+  /** details of the last runs per finding key – fresh ones are kept instead of being read again */
+  previousDetails?: Map<string, { at: string; facts: [string, string][] }>;
+  /** what the run is doing (shown on the source card) */
+  progress?: (text: string) => void;
+  /** an administrator clicked "Cancel" */
+  cancelled?: () => boolean;
 }
 
 export interface CollectResult {

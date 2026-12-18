@@ -36,7 +36,7 @@ import { encryptSecret } from '../lib/secrets';
 import { checkVmSource } from '../vms/check';
 import { certInfos } from '../vms/http';
 import { createVm, fillEmpty, MergeContext, reevaluateObservation } from '../vms/merge';
-import { applyIgnoreRulesIfChanged, ingestFindings, runVmSource, vmSecretsOf, type VmDeps } from '../vms/service';
+import { applyIgnoreRulesIfChanged, endDeadRuns, ingestFindings, RUN_ALIVE, runVmSource, vmSecretsOf, type VmDeps } from '../vms/service';
 import { loadVmSettings, VM_SETTINGS_KEY, vmSettingsSchema } from '../vms/settings';
 
 // ---------------------------------------------------------------------------- source schemas
@@ -112,7 +112,7 @@ const SOURCE_SELECT = `s.id, s.name, s.kind, s.enabled, s.auto_create, s.schedul
   (SELECT count(*)::int FROM vm_observation o WHERE o.source_id = s.id) AS observations,
   (SELECT count(DISTINCT o.asset_id)::int FROM vm_observation o WHERE o.source_id = s.id AND o.state = 'linked') AS vms,
   (SELECT count(*)::int FROM vm_observation o WHERE o.source_id = s.id AND o.state = 'review') AS review,
-  (SELECT row_to_json(r) FROM (SELECT id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, missing, warnings, error
+  (SELECT row_to_json(r) FROM (SELECT id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, ignored, missing, warnings, error, progress
                                 FROM vm_run WHERE source_id = s.id ORDER BY started_at DESC LIMIT 1) r) AS last_run`;
 
 function sourceDto(config: Config, row: Record<string, unknown>): VmSource {
@@ -449,6 +449,8 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
 
   // ------------------------------------------------------------ sources
   r.get('/vm-sources', admin, async (_req, res) => {
+    // a run that stopped without finishing (restart) is shown as interrupted, not as running forever
+    await endDeadRuns(pool);
     const { rows } = await pool.query(`SELECT ${SOURCE_SELECT} FROM vm_source s ORDER BY s.kind, lower(s.name)`);
     res.json(rows.map((x) => sourceDto(config, x)));
   });
@@ -513,12 +515,25 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const { rows: s } = await pool.query('SELECT kind FROM vm_source WHERE id = $1', [id]);
     if (!s[0]) throw notFound('VM source');
     if (s[0].kind === 'push') throw badRequest('Push sources receive their data through the API');
-    const { rows } = await pool.query(`SELECT 1 FROM vm_run WHERE source_id = $1 AND status = 'running' AND started_at > now() - interval '3 hours'`, [id]);
-    if (rows.length) throw conflict('This source is already running');
+    await endDeadRuns(pool, id);
+    const { rows } = await pool.query(`SELECT 1 FROM vm_run r WHERE r.source_id = $1 AND ${RUN_ALIVE}`, [id]);
+    if (rows.length) throw conflict('This source is already running – cancel the run first if it is stuck');
     const run = runVmSource(pool, config, id, 'manual', deps);
     if (queryString(req.query.wait) === 'true') return res.json(await run);
     run.catch(() => undefined);
     res.status(202).json({ started: true });
+  });
+
+  /** Stops a run: a living one at its next check (a few seconds), one that no longer shows signs of life right away */
+  r.post('/vm-sources/:id/cancel', admin, async (req, res) => {
+    const id = requireUuid(req.params.id);
+    const { rows: s } = await pool.query('SELECT name FROM vm_source WHERE id = $1', [id]);
+    if (!s[0]) throw notFound('VM source');
+    const ended = await endDeadRuns(pool, id);
+    const { rowCount } = await pool.query(`UPDATE vm_run r SET cancel_requested = true, progress = 'Cancelling…' WHERE r.source_id = $1 AND ${RUN_ALIVE}`, [id]);
+    if (!ended && !rowCount) throw conflict('No run of this source is running');
+    await audit(pool, req, { action: 'source.cancel', entityType: 'settings', entityLabel: 'VM inventory', changes: { source: s[0].name } });
+    res.json({ ended, cancelling: rowCount ?? 0 });
   });
 
   /** "Check connection" – for a saved source or for the values in the form (stored secrets are used when none are entered) */

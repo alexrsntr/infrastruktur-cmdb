@@ -150,6 +150,7 @@ export async function collectCheckmkVms(cfg: CheckmkVmConfig, opts: CollectOptio
   const hosts = json.value.map((v) => ({ name: v.id ?? v.title, ...(v.extensions ?? {}) }) as Record<string, unknown>);
   if (!hosts.length) warnings.push('Checkmk: no hosts visible – may the automation user see all hosts (role, contact groups)?');
   const found = hosts.map((h) => mapCheckmk(h, opts, cfg.url)).filter((f) => f.name);
+  opts.progress?.(`Checkmk: ${found.length} hosts read`);
   if (cfg.details !== false && found.length) warnings.push(...(await addDetails(cfg, found, opts)));
   return { found, warnings, partial: !hosts.length };
 }
@@ -199,23 +200,48 @@ async function addDetails(cfg: CheckmkVmConfig, found: VmFinding[], opts: Collec
     return !!key && (opts.vmNames?.has(key) || looksLikeVm(key, f.virtual, opts.settings));
   });
   if (!vms.length) return warnings;
-  const list = opts.probe ? vms.slice(0, 1) : vms.slice(0, 5000);
-  if (vms.length > list.length && !opts.probe) warnings.push(`Checkmk: details only for the first ${list.length} of ${vms.length} VMs`);
-  const sites = await readSites(cfg, opts);
-  const defaultSite = siteOfUrl(cfg.url);
-  if (typeof sites === 'string') warnings.push(`Checkmk: the site of the hosts could not be read from the setup (${sites}) – the 7-day averages are asked at site ${defaultSite}`);
-  const { details, warnings: w } = await readCheckmkDetails(
-    cfg,
-    list.map((f) => ({ name: f.name, site: typeof sites === 'string' ? null : (sites.get(f.name.toLowerCase()) ?? null) })),
-    defaultSite,
-    opts,
-  );
-  warnings.push(...w);
-  for (const f of list) {
-    const d = details.get(f.name.toLowerCase());
-    if (!d) continue;
-    f.facts = [...(f.facts ?? []), ...detailFacts(d)];
-    if (d.ramTotalGb && !f.ram_gb) f.ram_gb = Math.round(d.ramTotalGb);
+  // values younger than DETAILS_FRESH_MS are kept; the others are read again, the oldest first, as long as the time lasts
+  const prev = opts.previousDetails;
+  const age = (f: VmFinding) => {
+    const at = prev?.get(f.key)?.at;
+    return at ? Date.parse(at) || 0 : 0;
+  };
+  const todo = opts.probe ? vms.slice(0, 1) : vms.filter((f) => Date.now() - age(f) > DETAILS_FRESH_MS).sort((a, b) => age(a) - age(b));
+  if (todo.length) {
+    const deadline = Date.now() + (opts.deps.detailsBudgetMs ?? DETAILS_BUDGET_MS);
+    opts.progress?.('Checkmk: reading the sites of the hosts…');
+    const sites = await readSites(cfg, opts);
+    const defaultSite = siteOfUrl(cfg.url);
+    if (typeof sites === 'string') warnings.push(`Checkmk: the site of the hosts could not be read from the setup (${sites}) – the 7-day averages are asked at site ${defaultSite}`);
+    const { details, warnings: w } = await readCheckmkDetails(
+      cfg,
+      todo.map((f) => ({ name: f.name, site: typeof sites === 'string' ? null : (sites.get(f.name.toLowerCase()) ?? null) })),
+      defaultSite,
+      opts,
+      deadline,
+    );
+    if (opts.cancelled?.()) throw new VmSourceError('Cancelled by an administrator', 'query');
+    warnings.push(...w);
+    const now = new Date().toISOString();
+    for (const f of todo) {
+      const d = details.get(f.name.toLowerCase());
+      if (!d) continue;
+      f.details = { at: now, facts: detailFacts(d) };
+      if (d.ramTotalGb && !f.ram_gb) f.ram_gb = Math.round(d.ramTotalGb);
+    }
+    const without = vms.filter((f) => !f.details && !prev?.get(f.key)).length;
+    if (!opts.probe && details.size < todo.length && without)
+      warnings.push(`Checkmk: CPU / RAM / disk read for ${details.size} VMs in this run, ${without} VMs have no values yet – they follow in the next runs (or click “Run now” again)`);
+  }
+  // the values of the last runs stay until they are read again
+  for (const f of vms) {
+    f.details ??= prev?.get(f.key) ?? null;
+    if (f.details?.facts?.length) f.facts = [...(f.facts ?? []), ...f.details.facts];
   }
   return warnings;
 }
+
+/** CPU / RAM / disk of a VM are read again after this time … */
+const DETAILS_FRESH_MS = 20 * 3_600_000;
+/** … and at most for this long per run (the rest follows in the next run) */
+const DETAILS_BUDGET_MS = 8 * 60_000;

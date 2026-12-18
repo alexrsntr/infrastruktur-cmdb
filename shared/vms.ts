@@ -173,6 +173,8 @@ export interface VmRun {
   ignored: number;
   missing: number;
   warnings: string[];
+  /** while running: what the run is doing right now */
+  progress?: string | null;
   error: string | null;
 }
 
@@ -221,6 +223,8 @@ export interface VmObservationData {
   relic?: boolean;
   /** not seen for a long time (old AD logon, silent agent, long disconnected) – only such findings make a VM "gone?" */
   stale?: boolean;
+  /** values read per VM in an extra step (Checkmk: CPU / RAM / disk) and when – kept until they are read again */
+  details?: { at: string; facts: [string, string][] } | null;
 }
 
 /** One finding of a connector */

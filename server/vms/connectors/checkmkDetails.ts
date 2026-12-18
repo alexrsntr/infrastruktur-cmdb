@@ -113,12 +113,12 @@ export function curveAverage(json: unknown): number | null {
   return null;
 }
 
-/** Runs fn for every item, at most n at the same time */
-async function inParallel<T>(items: T[], n: number, fn: (t: T) => Promise<void>) {
+/** Runs fn for every item, at most n at the same time, until stop() says so */
+async function inParallel<T>(items: T[], n: number, fn: (t: T) => Promise<void>, stop: () => boolean = () => false) {
   let i = 0;
   await Promise.all(
     Array.from({ length: Math.min(n, items.length) }, async () => {
-      while (i < items.length) await fn(items[i++]);
+      while (i < items.length && !stop()) await fn(items[i++]);
     }),
   );
 }
@@ -150,6 +150,7 @@ export async function readCheckmkDetails(
   hosts: { name: string; site: string | null }[],
   defaultSite: string,
   opts: CollectOptions,
+  deadline = Number.POSITIVE_INFINITY,
 ): Promise<{ details: Map<string, CheckmkDetails>; warnings: string[] }> {
   const http = opts.deps.http ?? defaultHttp;
   const api = `${cfg.url.replace(/\/+$/, '').replace(/\/check_mk(\/.*)?$/i, '')}/check_mk/api/1.0`;
@@ -193,7 +194,11 @@ export async function readCheckmkDetails(
     return curveAverage(json);
   };
 
+  let done = 0;
+  const stop = () => Date.now() >= deadline || !!opts.cancelled?.();
   await inParallel(hosts, 6, async (host) => {
+    done++;
+    if (done % 10 === 0 || done === hosts.length) opts.progress?.(`Checkmk: CPU / RAM / disk ${done} / ${hosts.length} VMs`);
     if (services.open) return;
     const res = await call(`${api}/objects/host/${encodeURIComponent(host.name)}/collections/services?columns=description&columns=perf_data&columns=plugin_output&columns=state`);
     if (typeof res === 'string' || res.status >= 400) {
@@ -237,7 +242,7 @@ export async function readCheckmkDetails(
       d.ramAvg7dPct = avg === null ? null : memService.metric === 'mem_used_percent' ? avg : memService.totalGb ? round((avg / 1024 ** 3 / memService.totalGb) * 100) : null;
     }
     details.set(host.name.toLowerCase(), d);
-  });
+  }, stop);
 
   if (services.failed && !services.ok) warnings.push(`Checkmk: CPU, RAM and disk space could not be read (${services.first ?? 'unknown'})`);
   else if (services.failed) warnings.push(`Checkmk: CPU, RAM and disk space of ${services.failed} host(s) could not be read (e.g. ${services.first})`);
