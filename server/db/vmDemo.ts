@@ -31,6 +31,8 @@ interface DemoVm {
   azure?: boolean;
   patch?: 'ok' | 'silent' | 'critical';
   backup?: 'ok' | 'old' | 'unprotected';
+  /** monitoring (Checkmk) */
+  mon?: 'ok' | 'down';
 }
 
 const windows = (os: string) => /windows/i.test(os);
@@ -161,6 +163,25 @@ function finding(vm: DemoVm, category: VmCategory, extra: Partial<VmFinding> = {
         ...extra,
       };
     }
+    case 'monitoring': {
+      const down = vm.mon === 'down';
+      const since = ago(down ? 2 : 41);
+      return {
+        ...base,
+        virtual: null,
+        power: down ? null : 'on',
+        health: down ? 'warn' : 'ok',
+        health_note: down ? `Host DOWN since ${date(since)} (${daysText(2)})` : null,
+        last_activity: down ? null : new Date().toISOString(),
+        facts: [
+          ['Host state', `${down ? 'DOWN' : 'UP'} since ${date(since)}`],
+          ['Services', down ? '1 CRIT' : vm.name.includes('SQL') ? '1 WARN' : 'all OK'],
+          ['Folder', `${vm.plant.toLowerCase()}/servers`],
+          ['Address', vm.ip ?? vm.name.toLowerCase()],
+        ],
+        ...extra,
+      };
+    }
     default:
       return { ...base, ...extra };
   }
@@ -172,7 +193,7 @@ function demoVms(existing: { name: string; os: string | null; plant: string }[])
   const vms: DemoVm[] = existing.map((e, i) => {
     const platform: VmPlatform = vmware.has(e.plant) ? 'VMware vSphere' : 'Hyper-V';
     const os = e.os ?? 'Windows Server 2022';
-    const vm: DemoVm = { name: e.name, os, platform, plant: e.plant, domain: 'example.local', vcpu: 2 + (i % 4) * 2, ram: 8 * (1 + (i % 4)), ad: windows(os) ? 'ok' : undefined, arc: 'ok', patch: 'ok', backup: 'ok' };
+    const vm: DemoVm = { name: e.name, os, platform, plant: e.plant, domain: 'example.local', vcpu: 2 + (i % 4) * 2, ram: 8 * (1 + (i % 4)), ad: windows(os) ? 'ok' : undefined, arc: 'ok', patch: 'ok', backup: 'ok', mon: 'ok' };
     // a few realistic gaps
     if (/^cgn-print01$|^sin-mon01$/i.test(e.name)) vm.arc = undefined;
     if (/^ham-fs01$/i.test(e.name)) vm.patch = 'silent';
@@ -180,20 +201,21 @@ function demoVms(existing: { name: string; os: string | null; plant: string }[])
     if (/^muc-print01$|^chi-mes01$/i.test(e.name)) vm.backup = undefined;
     if (/^ham-dc01$/i.test(e.name)) vm.backup = 'old';
     if (/^muc-web-dev01$/i.test(e.name)) vm.backup = undefined;
+    if (/^muc-web-dev01$|^cgn-print01$/i.test(e.name)) vm.mon = undefined;
     return vm;
   });
   const d = 'corp.example.com';
   vms.push(
-    { name: 'MUCVMMES01', os: 'Windows Server 2022 Datacenter', platform: 'VMware vSphere', plant: 'MUC', domain: d, ip: '10.10.20.31', vcpu: 4, ram: 16, ad: 'ok', arc: 'offline', patch: 'critical', backup: 'old' },
-    { name: 'MUCVMSQL02', os: 'Windows Server 2019 Datacenter', platform: 'VMware vSphere', plant: 'MUC', domain: d, ip: '10.10.20.32', vcpu: 8, ram: 64, ad: 'ok', arc: 'ok', patch: 'ok' },
+    { name: 'MUCVMMES01', os: 'Windows Server 2022 Datacenter', platform: 'VMware vSphere', plant: 'MUC', domain: d, ip: '10.10.20.31', vcpu: 4, ram: 16, ad: 'ok', arc: 'offline', patch: 'critical', backup: 'old', mon: 'down' },
+    { name: 'MUCVMSQL02', os: 'Windows Server 2019 Datacenter', platform: 'VMware vSphere', plant: 'MUC', domain: d, ip: '10.10.20.32', vcpu: 8, ram: 64, ad: 'ok', arc: 'ok', patch: 'ok', mon: 'ok' },
     { name: 'MUCVMTST01', os: 'Rocky Linux 9', platform: 'HPE VM Essentials', plant: 'MUC', ip: '10.10.21.40', vcpu: 2, ram: 8, patch: 'ok', backup: 'ok' },
-    { name: 'MUCVMAZ01', os: 'Windows Server 2022 Datacenter Azure Edition', platform: 'Azure', plant: 'MUC', domain: d, ip: '10.20.4.11', ad: 'ok', azure: true, patch: 'ok', backup: 'ok' },
-    { name: 'HAMVMFS01', os: 'Windows Server 2022 Standard', platform: 'Hyper-V', plant: 'HAM', domain: d, vcpu: 2, ram: 8, ad: 'ok', arc: 'ok', patch: 'ok', backup: 'ok' },
-    { name: 'CGNVMMES01', os: 'Windows Server 2016 Standard', platform: 'Hyper-V', plant: 'CGN', domain: d, vcpu: 4, ram: 16, ad: 'ok', arc: 'ok', patch: 'silent', backup: 'ok' },
+    { name: 'MUCVMAZ01', os: 'Windows Server 2022 Datacenter Azure Edition', platform: 'Azure', plant: 'MUC', domain: d, ip: '10.20.4.11', ad: 'ok', azure: true, patch: 'ok', backup: 'ok', mon: 'ok' },
+    { name: 'HAMVMFS01', os: 'Windows Server 2022 Standard', platform: 'Hyper-V', plant: 'HAM', domain: d, vcpu: 2, ram: 8, ad: 'ok', arc: 'ok', patch: 'ok', backup: 'ok', mon: 'ok' },
+    { name: 'CGNVMMES01', os: 'Windows Server 2016 Standard', platform: 'Hyper-V', plant: 'CGN', domain: d, vcpu: 4, ram: 16, ad: 'ok', arc: 'ok', patch: 'silent', backup: 'ok', mon: 'ok' },
     { name: 'PRGVMPRT01', os: 'Windows Server 2019 Standard', platform: 'VMware vSphere', plant: 'PRG', domain: d, ad: 'stale' },
-    { name: 'CHIVMDC02', os: 'Windows Server 2022 Datacenter', platform: 'VMware vSphere', plant: 'CHI', domain: d, vcpu: 4, ram: 8, ad: 'ok', arc: 'ok', patch: 'ok', backup: 'unprotected' },
-    { name: 'SINVMAPP03', os: 'Windows Server 2022 Standard', platform: 'Hyper-V', plant: 'SIN', domain: d, vcpu: 4, ram: 16, ad: 'ok', arc: 'offline', patch: 'ok', backup: 'ok' },
-    { name: 'MUCVMANA01', os: 'Debian 12', platform: 'Google Cloud', plant: 'MUC', vcpu: 8, ram: 32, arc: 'ok', patch: 'ok', backup: 'ok' },
+    { name: 'CHIVMDC02', os: 'Windows Server 2022 Datacenter', platform: 'VMware vSphere', plant: 'CHI', domain: d, vcpu: 4, ram: 8, ad: 'ok', arc: 'ok', patch: 'ok', backup: 'unprotected', mon: 'ok' },
+    { name: 'SINVMAPP03', os: 'Windows Server 2022 Standard', platform: 'Hyper-V', plant: 'SIN', domain: d, vcpu: 4, ram: 16, ad: 'ok', arc: 'offline', patch: 'ok', backup: 'ok', mon: 'ok' },
+    { name: 'MUCVMANA01', os: 'Debian 12', platform: 'Google Cloud', plant: 'MUC', vcpu: 8, ram: 32, arc: 'ok', patch: 'ok', backup: 'ok', mon: 'ok' },
     // review cases
     { name: 'XQZVMAPP01', os: 'Windows Server 2022 Standard', platform: 'VMware vSphere', plant: 'XQZ', domain: d, ad: 'ok', backup: 'ok' },
   );
@@ -206,6 +228,7 @@ export const VM_DEMO_SOURCES: { name: string; category: VmCategory; filter: (vm:
   { name: 'Azure VMs (demo)', category: 'azure', filter: (vm) => !!vm.azure },
   { name: 'Patch management (demo)', category: 'patch', filter: (vm) => !!vm.patch },
   { name: 'Backup (demo)', category: 'backup', filter: (vm) => !!vm.backup },
+  { name: 'Monitoring (demo)', category: 'monitoring', filter: (vm) => !!vm.mon },
 ];
 
 export async function seedVmDemo(pool: Pool): Promise<{ sources: number; findings: number }> {

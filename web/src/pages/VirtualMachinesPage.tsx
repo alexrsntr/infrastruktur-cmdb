@@ -7,6 +7,7 @@ import {
   ApiOutlined,
   CloudServerOutlined,
   DeploymentUnitOutlined,
+  MonitorOutlined,
   QuestionCircleOutlined,
   SafetyCertificateOutlined,
   SaveOutlined,
@@ -90,12 +91,15 @@ export function VirtualMachinesPage() {
     <StatTile icon={icon} value={value ?? '–'} label={label} color={color} active={gap === key} onClick={() => set('gap', gap === key ? '' : key)} />
   );
   const noSources = list.data && !list.data.active_categories.length;
+  // the monitoring chip only once a monitoring source (Checkmk) delivers
+  const monitored = !!list.data?.active_categories.includes('monitoring');
+  const slots = VM_CHIP_SLOTS.filter((s) => s !== 'monitoring' || monitored);
 
   return (
     <div>
       <PageHeader
         title="Virtual machines"
-        subtitle="One entry per VM – wherever it is found: Active Directory, Azure Arc, Azure, patch management or backup. Merged by name; the plant comes from the first letters of the name."
+        subtitle="One entry per VM – wherever it is found: Active Directory, Azure Arc, Azure, patch management, backup or monitoring. Merged by name; the plant comes from the first letters of the name."
         extra={
           <>
             {lastSync && (
@@ -123,6 +127,7 @@ export function VirtualMachinesPage() {
         {tile('arc_missing', <DeploymentUnitOutlined />, counts?.arc_missing ?? 0, 'Not in Azure Arc', '#0f6cbd')}
         {tile('backup_missing', <SaveOutlined />, counts?.backup_missing ?? 0, 'Not in backup', STATUS.bad)}
         {tile('patch_missing', <SafetyCertificateOutlined />, counts?.patch_missing ?? 0, 'No patch agent', STATUS.warn)}
+        {monitored && tile('monitoring_missing', <MonitorOutlined />, counts?.monitoring_missing ?? 0, 'Not monitored', STATUS.warn)}
         {tile('gone', <ApartmentOutlined />, counts?.gone ?? 0, 'Gone? Stale only', STATUS.idle)}
         {can('asset.edit') ? (
           <StatTile icon={<QuestionCircleOutlined />} value={counts?.review ?? '–'} label="To review" color="#7c3aed" onClick={() => navigate('/vms/sources#review')} />
@@ -228,10 +233,10 @@ export function VirtualMachinesPage() {
                 </Tooltip>
               ),
               key: 'chips',
-              width: 345,
+              width: monitored ? 420 : 345,
               render: (_, r) => (
                 <Space size={6}>
-                  {VM_CHIP_SLOTS.map((s) => (
+                  {slots.map((s) => (
                     <SourceChip key={s} chip={r.chips[s]} />
                   ))}
                 </Space>

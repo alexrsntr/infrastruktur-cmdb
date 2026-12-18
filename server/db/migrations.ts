@@ -30,6 +30,7 @@ import { vmInventoryMigration } from './migrations/027_vm_inventory';
 import { backupApplianceMigration } from './migrations/028_backup_appliance';
 import { clustersMigration } from './migrations/029_clusters';
 import { vmIgnoreRulesMigration } from './migrations/030_vm_ignore_rules';
+import { vmCheckmkMigration } from './migrations/031_vm_checkmk';
 
 export interface Migration {
   id: string;
@@ -250,4 +251,5 @@ export const migrations: Migration[] = [
   backupApplianceMigration,
   clustersMigration,
   vmIgnoreRulesMigration,
+  vmCheckmkMigration,
 ];

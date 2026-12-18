@@ -1,7 +1,7 @@
 import dns from 'node:dns';
 import net from 'node:net';
 import tls from 'node:tls';
-import type { AdVmConfig, ManageEngineVmConfig, RubrikVmConfig, VmCertInfo, VmCheckResult, VmCheckStep, VmCheckStepKey, VmSettings, VmSourceSecrets } from '../../shared/vms';
+import type { AdVmConfig, CheckmkVmConfig, ManageEngineVmConfig, RubrikVmConfig, VmCertInfo, VmCheckResult, VmCheckStep, VmCheckStepKey, VmSettings, VmSourceSecrets } from '../../shared/vms';
 import { VM_CHECK_STEPS } from '../../shared/vms';
 import { ldapHint } from './connectors/ad';
 import type { VmDeps } from './connectors/types';
@@ -114,6 +114,11 @@ function target(source: Pick<VmSourceRow, 'kind' | 'config'>): { host: string; p
       }
       case 'rubrik': {
         const c = source.config as unknown as RubrikVmConfig;
+        const u = new URL(c.url);
+        return { host: u.hostname, port: Number(u.port) || 443, tls: true, ca: c.caPem, verify: true };
+      }
+      case 'checkmk': {
+        const c = source.config as unknown as CheckmkVmConfig;
         const u = new URL(c.url);
         return { host: u.hostname, port: Number(u.port) || 443, tls: true, ca: c.caPem, verify: true };
       }

@@ -51,6 +51,7 @@ Requested from the Excel cabling designs used in server/storage projects (switch
 ## Phase 3 – Integrations (requested)
 
 ### 🟦 B-15 CheckMK integration (import hosts automatically)
+* ✅ **Part 1 done:** Checkmk is a source of the VM inventory (VMs → Sources & review → Add source → *Monitoring (Checkmk)*): hosts with host state and service problems, merged by name, chip *Mon* and the gaps *Not monitored* / *Monitoring: host down*. Still open: hosts of other device types as proposals, folder → plant mapping, live state in device lists, tags back to Checkmk.
 * Read hosts from the **CheckMK REST API** (`/api/1.0/domain-types/host_config/collections/all`, plus service/host status from the monitoring API) per CheckMK site, with an automation user stored encrypted in *Settings* (like SMTP).
 * Matching rules: CheckMK host name ↔ CMDB device name (case-insensitive), fall back to IP address; CheckMK folder → plant/building (configurable mapping table, e.g. folder `/muc/` → plant MUC).
 * Daily sync job (same scheduler as the warranty e-mails) + "Sync now": creates **proposals** (new host, changed IP, host removed) that a local admin accepts with one click instead of silently overwriting data. Every accepted change appears in the device's activity log as "via CheckMK".

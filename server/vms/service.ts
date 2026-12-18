@@ -7,6 +7,7 @@ import { decryptSecret } from '../lib/secrets';
 import type {
   AdVmConfig,
   AzureVmConfig,
+  CheckmkVmConfig,
   ManageEngineVmConfig,
   RubrikVmConfig,
   VmFinding,
@@ -17,6 +18,7 @@ import type {
 } from '../../shared/vms';
 import { collectAdVms } from './connectors/ad';
 import { collectAzureVms } from './connectors/azure';
+import { collectCheckmkVms } from './connectors/checkmk';
 import { collectManageEngineVms } from './connectors/manageengine';
 import { collectRubrikVms } from './connectors/rubrik';
 import type { CollectResult, VmDeps } from './connectors/types';
@@ -56,6 +58,8 @@ export async function collectFindings(source: Pick<VmSourceRow, 'kind' | 'config
       return collectManageEngineVms(source.config as unknown as ManageEngineVmConfig, opts);
     case 'rubrik':
       return collectRubrikVms(source.config as unknown as RubrikVmConfig, opts);
+    case 'checkmk':
+      return collectCheckmkVms(source.config as unknown as CheckmkVmConfig, opts);
     case 'push':
       throw new VmSourceError('Push sources receive their data through the API (PUT /api/vm-sources/:id/observations)', 'query');
   }

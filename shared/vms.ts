@@ -5,7 +5,7 @@ import type { AssetStatus } from './model';
 
 // ---------------------------------------------------------------------------- sources
 
-export const VM_SOURCE_KINDS = ['ad', 'azure', 'manageengine', 'rubrik', 'push'] as const;
+export const VM_SOURCE_KINDS = ['ad', 'azure', 'manageengine', 'rubrik', 'checkmk', 'push'] as const;
 export type VmSourceKind = (typeof VM_SOURCE_KINDS)[number];
 
 export const VM_SOURCE_KIND_META: Record<VmSourceKind, { label: string; description: string }> = {
@@ -13,6 +13,7 @@ export const VM_SOURCE_KIND_META: Record<VmSourceKind, { label: string; descript
   azure: { label: 'Azure Arc & Azure VMs', description: 'Arc-enabled servers and Azure virtual machines of all subscriptions, through Azure Resource Graph' },
   manageengine: { label: 'Patch management (ManageEngine / Zoho)', description: 'Computers with agent and patch status from Endpoint Central or Patch Manager Plus (cloud or on-premises)' },
   rubrik: { label: 'Backup (Rubrik Security Cloud)', description: 'Protected virtual machines (vSphere, Hyper-V, Azure, GCP, Nutanix) with SLA domain and last snapshot' },
+  checkmk: { label: 'Monitoring (Checkmk)', description: 'Monitored hosts with host state and service problems, through the Checkmk REST API (automation user, read only)' },
   push: { label: 'Push API', description: 'Your own scripts report VMs with an API token (for anything the central tools do not know)' },
 };
 
@@ -76,12 +77,21 @@ export const RUBRIK_OBJECT_TYPE_META: Record<RubrikObjectType, { label: string; 
   nutanix: { label: 'Nutanix AHV VMs', platform: 'Other' },
 };
 
+export interface CheckmkVmConfig {
+  /** address of the Checkmk site, e.g. https://monitoring.example.com/mysite */
+  url: string;
+  /** automation user (its secret is stored encrypted as apiToken) */
+  username: string;
+  /** only when the server uses an internal CA or a firewall inspects TLS */
+  caPem?: string;
+}
+
 export interface PushVmConfig {
   /** which chip the reported VMs count for */
   category: VmCategory;
 }
 
-export type VmSourceConfig = AdVmConfig | AzureVmConfig | ManageEngineVmConfig | RubrikVmConfig | PushVmConfig;
+export type VmSourceConfig = AdVmConfig | AzureVmConfig | ManageEngineVmConfig | RubrikVmConfig | CheckmkVmConfig | PushVmConfig;
 
 /** The chip a source counts for */
 export function vmSourceCategory(kind: VmSourceKind, config: unknown): VmCategory {
@@ -95,6 +105,8 @@ export function vmSourceCategory(kind: VmSourceKind, config: unknown): VmCategor
       return 'patch';
     case 'rubrik':
       return 'backup';
+    case 'checkmk':
+      return 'monitoring';
     case 'push':
       return c.category && (VM_CATEGORIES as readonly string[]).includes(c.category) ? c.category : 'other';
   }
@@ -117,7 +129,7 @@ export interface VmSourceSecrets {
   clientSecret?: string;
   /** ManageEngine cloud (Zoho OAuth) */
   refreshToken?: string;
-  /** ManageEngine on-premises */
+  /** ManageEngine on-premises; Checkmk: secret of the automation user */
   apiToken?: string;
 }
 export const VM_SECRET_KEYS = ['bindPassword', 'clientSecret', 'refreshToken', 'apiToken'] as const;
@@ -164,7 +176,7 @@ export interface VmRun {
 
 // ---------------------------------------------------------------------------- observations
 
-export const VM_CATEGORIES = ['ad', 'arc', 'azure', 'patch', 'backup', 'other'] as const;
+export const VM_CATEGORIES = ['ad', 'arc', 'azure', 'patch', 'backup', 'monitoring', 'other'] as const;
 export type VmCategory = (typeof VM_CATEGORIES)[number];
 
 export const VM_CATEGORY_META: Record<VmCategory, { label: string; tool: string; color: string }> = {
@@ -173,6 +185,7 @@ export const VM_CATEGORY_META: Record<VmCategory, { label: string; tool: string;
   azure: { label: 'Azure', tool: 'Azure VM', color: '#0078d4' },
   patch: { label: 'Patch', tool: 'Patch management', color: '#d46b08' },
   backup: { label: 'Backup', tool: 'Backup', color: '#13a8a8' },
+  monitoring: { label: 'Mon', tool: 'Monitoring', color: '#2f9e44' },
   other: { label: 'Other', tool: 'Other source', color: '#8c99a6' },
 };
 
@@ -260,7 +273,7 @@ export interface VmObservation {
 
 // ---------------------------------------------------------------------------- list
 
-export const VM_CHIP_SLOTS = ['ad', 'cloud', 'patch', 'backup'] as const;
+export const VM_CHIP_SLOTS = ['ad', 'cloud', 'patch', 'backup', 'monitoring'] as const;
 export type VmChipSlot = (typeof VM_CHIP_SLOTS)[number];
 /** ok: found · warn: found but outdated/offline · missing: expected but not found · na: not expected */
 export type VmChipState = 'ok' | 'warn' | 'missing' | 'na';
@@ -281,6 +294,8 @@ export const VM_GAPS = {
   patch_warn: { label: 'Patch warning', severity: 'warn' },
   backup_missing: { label: 'Not in backup', severity: 'bad' },
   backup_warn: { label: 'Backup outdated', severity: 'warn' },
+  monitoring_missing: { label: 'Not monitored', severity: 'warn' },
+  monitoring_warn: { label: 'Monitoring: host down', severity: 'warn' },
   gone: { label: 'Gone? Stale only', severity: 'idle' },
 } as const;
 export type VmGap = keyof typeof VM_GAPS;
