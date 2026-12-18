@@ -29,6 +29,7 @@ import { plantReferenceSyncMigration } from './migrations/026_plant_reference_sy
 import { vmInventoryMigration } from './migrations/027_vm_inventory';
 import { backupApplianceMigration } from './migrations/028_backup_appliance';
 import { clustersMigration } from './migrations/029_clusters';
+import { vmIgnoreRulesMigration } from './migrations/030_vm_ignore_rules';
 
 export interface Migration {
   id: string;
@@ -248,4 +249,5 @@ export const migrations: Migration[] = [
   vmInventoryMigration,
   backupApplianceMigration,
   clustersMigration,
+  vmIgnoreRulesMigration,
 ];

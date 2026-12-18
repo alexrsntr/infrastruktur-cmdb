@@ -35,6 +35,7 @@ import {
   VM_CATEGORIES,
   VM_CATEGORY_META,
   VM_CHECK_STEPS,
+  VM_IGNORE_FIELDS,
   VM_PLATFORMS,
   VM_REVIEW_REASONS,
   VM_SOURCE_KIND_META,
@@ -280,6 +281,7 @@ function RunsDrawer({ source, onClose }: { source: VmSource | null; onClose: () 
           { title: 'Linked', dataIndex: 'linked' },
           { title: 'Review', dataIndex: 'review' },
           { title: 'Not VMs', dataIndex: 'skipped' },
+          { title: 'Ignored by rule', dataIndex: 'ignored', render: (v: number | undefined) => v ?? 0 },
           { title: 'Gone', dataIndex: 'missing' },
         ]}
       />
@@ -729,6 +731,17 @@ function Review() {
   };
 
   const actions = (o: VmObservation) => {
+    if (state === 'ignored' && o.ignore_rule)
+      return (
+        <Space wrap size={6} style={{ justifyContent: 'flex-end' }}>
+          {can('asset.write') && (
+            <Button size="small" onClick={() => setCreating(o)}>
+              Create VM anyway
+            </Button>
+          )}
+          <Button size="small" onClick={() => setLinking(o)}>Link to…</Button>
+        </Space>
+      );
     if (state !== 'review')
       return (
         <Button icon={<UndoOutlined />} onClick={() => act(o, 'reset', undefined, 'Matched again')}>
@@ -758,6 +771,7 @@ function Review() {
 
   const suggestion = (o: VmObservation) => {
     if (state === 'skipped') return 'No VM name and no virtual hardware – nothing to do';
+    if (state === 'ignored' && o.ignore_rule) return 'Generated machine – not created (rules below)';
     if (state === 'ignored') return 'Ignored – not linked, not created';
     if (o.review_asset_id)
       return (
@@ -831,7 +845,13 @@ function Review() {
                 </Tooltip>
               ),
             },
-            { title: 'Why it needs a decision', key: 'why', width: 260, render: (_, o) => (o.review_reason ? VM_REVIEW_REASONS[o.review_reason] : state === 'skipped' ? 'Not recognised as a VM' : '–') },
+            {
+              title: state === 'review' ? 'Why it needs a decision' : 'Why',
+              key: 'why',
+              width: 260,
+              render: (_, o) =>
+                o.review_reason ? VM_REVIEW_REASONS[o.review_reason] : o.ignore_rule ? <span>Rule: {o.ignore_rule}</span> : state === 'skipped' ? 'Not recognised as a VM' : state === 'ignored' ? 'Ignored by hand' : '–',
+            },
             { title: 'Suggestion', key: 'suggestion', render: (_, o) => suggestion(o) },
             { title: '', key: 'actions', width: 400, align: 'right', render: (_, o) => actions(o) },
           ]}
@@ -906,8 +926,13 @@ function SettingsCard() {
   const save = async () => {
     setSaving(true);
     try {
-      await http.put('/api/vm-settings', await form.validateFields());
-      message.success('Rules saved – they apply from the next run');
+      const res = await http.put<VmSettings & { applied?: { ignored: number; released: number } }>('/api/vm-settings', await form.validateFields());
+      const a = res.applied;
+      message.success(
+        a && (a.ignored || a.released)
+          ? `Rules saved – ${a.ignored} finding(s) ignored${a.released ? `, ${a.released} matched again` : ''}`
+          : 'Rules saved – the naming rules apply from the next run',
+      );
       invalidate();
     } catch (e) {
       if (!(e as { errorFields?: unknown }).errorFields) message.error(errorText(e));
@@ -978,8 +1003,46 @@ function SettingsCard() {
               </>
             )}
           </Form.List>
+          <div style={{ marginTop: 24 }}>
+            <Typography.Text strong>Ignore automatically</Typography.Text>
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+              Generated machines such as Databricks cluster nodes or Kubernetes nodes: findings that match a rule are never created and never land in “To review” –
+              they are listed under Ignored. A VM that is already linked stays linked. Saving applies the rules to everything already found.
+            </Typography.Paragraph>
+            <Form.List name="ignoreRules">
+              {(fields, { add, remove }) => (
+                <>
+                  {fields.map((f) => (
+                    <IgnoreRuleRow key={f.key} name={f.name} onRemove={() => remove(f.name)} />
+                  ))}
+                  <Button icon={<PlusOutlined />} onClick={() => add({ field: 'name', match: '', label: '' })} style={{ marginTop: 6 }}>
+                    Add rule
+                  </Button>
+                </>
+              )}
+            </Form.List>
+          </div>
         </Form>
       </Card>
     </>
+  );
+}
+
+function IgnoreRuleRow({ name, onRemove }: { name: number; onRemove: () => void }) {
+  const field = (Form.useWatch(['ignoreRules', name, 'field']) ?? 'name') as keyof typeof VM_IGNORE_FIELDS;
+  const meta = VM_IGNORE_FIELDS[field] ?? VM_IGNORE_FIELDS.name;
+  return (
+    <Space align="start" wrap style={{ display: 'flex', marginBottom: 4 }}>
+      <Form.Item name={[name, 'field']} style={{ marginBottom: 0 }}>
+        <Select style={{ width: 190 }} options={Object.entries(VM_IGNORE_FIELDS).map(([value, m]) => ({ value, label: m.label }))} />
+      </Form.Item>
+      <Form.Item name={[name, 'match']} rules={[{ required: true, message: 'Pattern' }]} style={{ marginBottom: 0 }}>
+        <Input placeholder={meta.placeholder} title={meta.hint} style={{ width: 240, fontFamily: 'monospace' }} />
+      </Form.Item>
+      <Form.Item name={[name, 'label']} style={{ marginBottom: 0 }}>
+        <Input placeholder="Description, e.g. Databricks cluster node" style={{ width: 380 }} />
+      </Form.Item>
+      <Button type="text" danger icon={<DeleteOutlined />} onClick={onRemove} aria-label="Remove rule" />
+    </Space>
   );
 }

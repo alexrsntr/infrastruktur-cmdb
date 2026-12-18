@@ -155,6 +155,8 @@ export interface VmRun {
   linked: number;
   review: number;
   skipped: number;
+  /** ignored by an "ignore automatically" rule */
+  ignored: number;
   missing: number;
   warnings: string[];
   error: string | null;
@@ -249,6 +251,8 @@ export interface VmObservation {
   review_asset_id: string | null;
   review_asset_name: string | null;
   review_asset_type: string | null;
+  /** label of the rule that ignored it automatically (null: ignored by hand or not ignored) */
+  ignore_rule: string | null;
   first_seen: string;
   last_seen: string;
   missing_since: string | null;
@@ -314,6 +318,22 @@ export interface VmPlatformRule {
   virtual: boolean;
 }
 
+/** What an "ignore automatically" rule looks at */
+export const VM_IGNORE_FIELDS = {
+  name: { label: 'Name', placeholder: '^[0-9A-F]{32}$', hint: 'regular expression on the name (upper case, without domain)' },
+  resource_group: { label: 'Azure resource group', placeholder: '^databricks-rg-', hint: 'regular expression on the resource group (Azure Arc and Azure VMs)' },
+  tag: { label: 'Azure tag', placeholder: 'Vendor=Databricks', hint: 'Key or Key=Value, letter case does not matter' },
+} as const;
+export type VmIgnoreField = keyof typeof VM_IGNORE_FIELDS;
+
+/** Findings that match are ignored automatically: never created, never in "to review" (e.g. Databricks cluster nodes) */
+export interface VmIgnoreRule {
+  field: VmIgnoreField;
+  match: string;
+  /** shown with the ignored findings */
+  label: string;
+}
+
 export interface VmSettings {
   /** regular expression for VM names (after normalisation, upper case) */
   vmPattern: string;
@@ -324,6 +344,7 @@ export interface VmSettings {
   /** newest backup older than this → outdated */
   backupMaxAgeHours: number;
   platformRules: VmPlatformRule[];
+  ignoreRules: VmIgnoreRule[];
 }
 
 export const DEFAULT_VM_SETTINGS: VmSettings = {
@@ -349,7 +370,58 @@ export const DEFAULT_VM_SETTINGS: VmSettings = {
     { match: 'Cisco', platform: 'Other', virtual: false },
     { match: 'Supermicro', platform: 'Other', virtual: false },
   ],
+  ignoreRules: [
+    { field: 'tag', match: 'Vendor=Databricks', label: 'Azure Databricks cluster node' },
+    { field: 'resource_group', match: '^databricks-rg-', label: 'Azure Databricks managed resource group' },
+    { field: 'resource_group', match: '^MC_', label: 'AKS node (Kubernetes)' },
+    { field: 'name', match: '^[0-9A-F]{32}$', label: 'Generated name (32 hex characters)' },
+  ],
 };
+
+/** What an ignore rule is tested against: the name and – for Azure – resource group and tags of the original record */
+export interface VmIgnoreSubject {
+  nameKey: string;
+  resourceGroup?: string | null;
+  tags?: Record<string, unknown> | null;
+}
+
+const ruleRegexCache = new Map<string, RegExp | null>();
+function ruleRegex(pattern: string): RegExp | null {
+  if (!ruleRegexCache.has(pattern)) {
+    let re: RegExp | null = null;
+    try {
+      re = new RegExp(pattern, 'i');
+    } catch {
+      re = null;
+    }
+    if (ruleRegexCache.size > 500) ruleRegexCache.clear();
+    ruleRegexCache.set(pattern, re);
+  }
+  return ruleRegexCache.get(pattern) ?? null;
+}
+
+/** The first "ignore automatically" rule that matches, or null */
+export function matchIgnoreRule(subject: VmIgnoreSubject, rules: VmIgnoreRule[] | null | undefined): VmIgnoreRule | null {
+  for (const r of rules ?? []) {
+    const m = (r.match ?? '').trim();
+    if (!m) continue;
+    if (r.field === 'tag') {
+      const tags = subject.tags;
+      if (!tags || typeof tags !== 'object' || Array.isArray(tags)) continue;
+      const i = m.indexOf('=');
+      const key = (i < 0 ? m : m.slice(0, i)).trim().toLowerCase();
+      const value = i < 0 ? null : m.slice(i + 1).trim().toLowerCase();
+      const hit = Object.entries(tags).some(([k, v]) => k.toLowerCase() === key && (value === null || String(v ?? '').trim().toLowerCase() === value));
+      if (hit) return r;
+      continue;
+    }
+    const text = r.field === 'name' ? subject.nameKey : (subject.resourceGroup ?? '');
+    if (!text) continue;
+    const re = ruleRegex(m);
+    if (re && re.test(text.slice(0, 300))) return r;
+  }
+  return null;
+}
 
 /**
  * "mucvmsql02.corp.example.com" → MUCVMSQL02; "MUCVMERP01 (old)" or "MUCVMERP01_restore" → MUCVMERP01 with altered = true.

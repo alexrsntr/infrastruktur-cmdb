@@ -10,6 +10,7 @@ import type { AssetTypeSettings } from '../../shared/model';
 import {
   domainOf,
   looksLikeVm,
+  matchIgnoreRule,
   normalizeVmName,
   type VmCategory,
   type VmFinding,
@@ -23,6 +24,7 @@ import {
  * Merges what the sources report onto assets of type "vm":
  * sticky link → same cloud id → unique name among VMs → (not a VM) unique name of another device →
  * create a new VM (name pattern or virtual hardware, plant from the name prefix) → otherwise "to review".
+ * Before all that: a finding that matches an "ignore automatically" rule (e.g. Databricks cluster nodes) is ignored.
  */
 
 export interface MergeStats {
@@ -31,10 +33,11 @@ export interface MergeStats {
   linked: number;
   review: number;
   skipped: number;
+  ignored: number;
   missing: number;
 }
 
-export const emptyStats = (): MergeStats => ({ found: 0, created: 0, linked: 0, review: 0, skipped: 0, missing: 0 });
+export const emptyStats = (): MergeStats => ({ found: 0, created: 0, linked: 0, review: 0, skipped: 0, ignored: 0, missing: 0 });
 
 interface AssetRef {
   id: string;
@@ -55,7 +58,16 @@ interface ObsRow {
   state: VmObservationState;
   asset_id: string | null;
   review_reason: VmReviewReason | null;
+  ignore_rule: string | null;
+  /** from the original record (Azure): only for the ignore rules, never shown */
+  resource_group: string | null;
+  tags: Record<string, unknown> | null;
 }
+
+/** Columns of an ObsRow (alias o for vm_observation) */
+const OBS_ROW = `o.id, o.source_id, o.name, o.name_key, o.category, o.plant_id, o.data, o.state, o.asset_id, o.review_reason, o.ignore_rule,
+  CASE WHEN jsonb_typeof(o.raw) = 'object' AND jsonb_typeof(o.raw->'resourceGroup') = 'string' THEN o.raw->>'resourceGroup' END AS resource_group,
+  CASE WHEN jsonb_typeof(o.raw) = 'object' AND jsonb_typeof(o.raw->'tags') = 'object' THEN o.raw->'tags' END AS tags`;
 
 interface Outcome {
   state: VmObservationState;
@@ -63,6 +75,7 @@ interface Outcome {
   matched_by: string | null;
   review_reason: VmReviewReason | null;
   review_asset_id: string | null;
+  ignore_rule: string | null;
   created?: boolean;
 }
 
@@ -168,8 +181,13 @@ export class MergeContext {
 
 /** Decides what to do with one observation. allowCreate = false when re-checking observations of other sources. */
 async function evaluate(ctx: MergeContext, obs: ObsRow, allowCreate: boolean): Promise<Outcome> {
-  const keep = (o: Partial<Outcome> & { state: VmObservationState }): Outcome => ({ asset_id: null, matched_by: null, review_reason: null, review_asset_id: null, ...o });
+  const keep = (o: Partial<Outcome> & { state: VmObservationState }): Outcome => ({ asset_id: null, matched_by: null, review_reason: null, review_asset_id: null, ignore_rule: null, ...o });
   const review = (reason: VmReviewReason, suggestion: string | null = null) => keep({ state: 'review', review_reason: reason, review_asset_id: suggestion });
+
+  // 0. generated machines nobody wants in the CMDB (Databricks cluster nodes, Kubernetes nodes …)
+  const rule = matchIgnoreRule({ nameKey: obs.name_key, resourceGroup: obs.resource_group, tags: obs.tags }, ctx.settings.ignoreRules);
+  if (rule) return keep({ state: 'ignored', ignore_rule: (rule.label || `${rule.field}: ${rule.match}`).slice(0, 200) });
+
   const { altered } = normalizeVmName(obs.name);
   const isVm = looksLikeVm(obs.name_key, obs.data.virtual, ctx.settings);
 
@@ -199,9 +217,9 @@ async function evaluate(ctx: MergeContext, obs: ObsRow, allowCreate: boolean): P
   // 3. nothing with this name yet
   if (!isVm || obs.data.relic) return keep({ state: 'skipped' });
   if (altered) return review('name_differs');
-  if (!allowCreate) return review('new_vm');
   const plantId = ctx.plantFor(obs.name_key);
   if (!plantId) return review('unknown_plant');
+  if (!allowCreate) return review('new_vm');
   const created = await createVm(ctx, obs, plantId);
   return keep({ state: 'linked', asset_id: created, matched_by: 'created', created: true });
 }
@@ -279,8 +297,8 @@ export async function fillEmpty(db: DbClient, assetId: string, d: VmObservationD
 
 async function applyOutcome(ctx: MergeContext, obs: ObsRow, o: Outcome) {
   await ctx.db.query(
-    `UPDATE vm_observation SET state = $2, asset_id = $3, matched_by = $4, review_reason = $5, review_asset_id = $6 WHERE id = $1`,
-    [obs.id, o.state, o.asset_id, o.matched_by, o.review_reason, o.review_asset_id],
+    `UPDATE vm_observation SET state = $2, asset_id = $3, matched_by = $4, review_reason = $5, review_asset_id = $6, ignore_rule = $7 WHERE id = $1`,
+    [obs.id, o.state, o.asset_id, o.matched_by, o.review_reason, o.review_asset_id, o.ignore_rule],
   );
   if (o.state === 'linked' && o.asset_id) {
     ctx.addCloudId(obs.data.cloud_id, o.asset_id);
@@ -292,15 +310,16 @@ async function mergeOne(ctx: MergeContext, sourceId: string, autoCreate: boolean
   const { db, stats } = ctx;
   const { key: _k, name, category, raw, ...data } = f;
   const { rows } = await db.query<ObsRow>(
-    `INSERT INTO vm_observation (source_id, key, name, name_key, category, plant_id, data, raw)
+    `INSERT INTO vm_observation AS o (source_id, key, name, name_key, category, plant_id, data, raw)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (source_id, key) DO UPDATE SET name = EXCLUDED.name, name_key = EXCLUDED.name_key, category = EXCLUDED.category,
        plant_id = EXCLUDED.plant_id, data = EXCLUDED.data, raw = EXCLUDED.raw, last_seen = now(), missing_since = NULL
-     RETURNING id, source_id, name, name_key, category, plant_id, data, state, asset_id, review_reason`,
+     RETURNING ${OBS_ROW}`,
     [sourceId, key, String(name).slice(0, 300), nameKey, category, ctx.plantFor(nameKey), JSON.stringify(data), raw === undefined ? null : JSON.stringify(raw)],
   );
   const obs = rows[0];
-  if (obs.state === 'ignored') return;
+  // ignored by hand stays ignored; ignored by a rule is checked again (the rules may have changed)
+  if (obs.state === 'ignored' && !obs.ignore_rule) return;
   // manual decisions stay: a link (also after the device moved) and "unlinked by hand"
   if (obs.state === 'linked' && obs.asset_id) {
     await fillEmpty(db, obs.asset_id, obs.data, ctx.sourceName);
@@ -317,6 +336,7 @@ async function mergeOne(ctx: MergeContext, sourceId: string, autoCreate: boolean
   if (outcome.created) stats.created++;
   else if (outcome.state === 'linked') stats.linked++;
   else if (outcome.state === 'review') stats.review++;
+  else if (outcome.state === 'ignored') stats.ignored++;
   else stats.skipped++;
 }
 
@@ -354,8 +374,8 @@ export async function mergeFindings(ctx: MergeContext, sourceId: string, autoCre
   // a VM created now resolves open findings of other sources with the same name
   if (ctx.createdKeys.size) {
     const { rows: open } = await db.query<ObsRow>(
-      `SELECT id, source_id, name, name_key, category, plant_id, data, state, asset_id, review_reason FROM vm_observation
-       WHERE name_key = ANY($1) AND (state = 'skipped' OR (state = 'review' AND review_reason IN ('new_vm', 'unknown_plant')))`,
+      `SELECT ${OBS_ROW} FROM vm_observation o
+       WHERE o.name_key = ANY($1) AND (o.state = 'skipped' OR (o.state = 'review' AND o.review_reason IN ('new_vm', 'unknown_plant')))`,
       [[...ctx.createdKeys]],
     );
     for (const obs of open) {
@@ -375,8 +395,7 @@ export type { ObsRow };
 /** Re-checks one observation now (e.g. after "reset"), without creating a VM. */
 export async function reevaluateObservation(db: DbClient, settings: VmSettings, obsId: string): Promise<VmObservationState> {
   const { rows } = await db.query<ObsRow & { source_name: string }>(
-    `SELECT o.id, o.source_id, o.name, o.name_key, o.category, o.plant_id, o.data, o.state, o.asset_id, o.review_reason, s.name AS source_name
-     FROM vm_observation o JOIN vm_source s ON s.id = o.source_id WHERE o.id = $1`,
+    `SELECT ${OBS_ROW}, s.name AS source_name FROM vm_observation o JOIN vm_source s ON s.id = o.source_id WHERE o.id = $1`,
     [obsId],
   );
   const obs = rows[0];
@@ -386,4 +405,41 @@ export async function reevaluateObservation(db: DbClient, settings: VmSettings, 
   const o = await evaluate(ctx, obs, false);
   await applyOutcome(ctx, obs, o);
   return o.state;
+}
+
+/**
+ * Applies the "ignore automatically" rules to everything already stored: findings that now match are ignored
+ * (open reviews and "not VMs"), findings a rule ignored before and no rule matches any more are matched again
+ * (without creating VMs – the next run of the source may create them). Links and decisions by hand stay.
+ */
+export async function applyIgnoreRules(db: DbClient, settings: VmSettings): Promise<{ ignored: number; released: number }> {
+  const { rows } = await db.query<ObsRow & { source_name: string }>(
+    `SELECT ${OBS_ROW}, s.name AS source_name FROM vm_observation o JOIN vm_source s ON s.id = o.source_id
+     WHERE (o.state = 'review' AND o.review_reason IS DISTINCT FROM 'unlinked') OR o.state = 'skipped' OR (o.state = 'ignored' AND o.ignore_rule IS NOT NULL)`,
+  );
+  const ignore = new Map<string, string[]>();
+  const release: (ObsRow & { source_name: string })[] = [];
+  for (const o of rows) {
+    const rule = matchIgnoreRule({ nameKey: o.name_key, resourceGroup: o.resource_group, tags: o.tags }, settings.ignoreRules);
+    const label = rule ? (rule.label || `${rule.field}: ${rule.match}`).slice(0, 200) : null;
+    if (label && (o.state !== 'ignored' || o.ignore_rule !== label)) ignore.set(label, [...(ignore.get(label) ?? []), o.id]);
+    else if (!label && o.state === 'ignored') release.push(o);
+  }
+  let ignored = 0;
+  for (const [label, ids] of ignore) {
+    await db.query(
+      `UPDATE vm_observation SET state = 'ignored', ignore_rule = $2, asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL WHERE id = ANY($1)`,
+      [ids, label],
+    );
+    ignored += ids.length;
+  }
+  if (release.length) {
+    const ctx = new MergeContext(db, settings, '');
+    await ctx.load();
+    for (const o of release) {
+      ctx.sourceName = o.source_name;
+      await applyOutcome(ctx, o, await evaluate(ctx, { ...o, state: 'review', ignore_rule: null }, false));
+    }
+  }
+  return { ignored, released: release.length };
 }

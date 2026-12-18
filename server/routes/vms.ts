@@ -36,7 +36,7 @@ import { encryptSecret } from '../lib/secrets';
 import { checkVmSource } from '../vms/check';
 import { certInfos } from '../vms/http';
 import { createVm, fillEmpty, MergeContext, reevaluateObservation } from '../vms/merge';
-import { ingestFindings, runVmSource, vmSecretsOf, type VmDeps } from '../vms/service';
+import { applyIgnoreRulesIfChanged, ingestFindings, runVmSource, vmSecretsOf, type VmDeps } from '../vms/service';
 import { loadVmSettings, VM_SETTINGS_KEY, vmSettingsSchema } from '../vms/settings';
 
 // ---------------------------------------------------------------------------- source schemas
@@ -215,7 +215,7 @@ function scopeObservations(sql: SqlBuilder, user: CurrentUser) {
 
 const OBS_SELECT = `o.id, o.source_id, s.name AS source_name, s.kind AS source_kind, o.key, o.name, o.name_key, o.category, o.plant_id, pl.code AS plant_code,
   o.data, o.state, o.asset_id, a.name AS asset_name, o.matched_by, o.review_reason, o.review_asset_id, ra.name AS review_asset_name, ra.type AS review_asset_type,
-  o.first_seen, o.last_seen, o.missing_since`;
+  o.ignore_rule, o.first_seen, o.last_seen, o.missing_since`;
 const OBS_FROM = `FROM vm_observation o JOIN vm_source s ON s.id = o.source_id LEFT JOIN plant pl ON pl.id = o.plant_id
   LEFT JOIN asset a ON a.id = o.asset_id LEFT JOIN asset ra ON ra.id = o.review_asset_id`;
 
@@ -372,7 +372,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
       const { rows: a } = await db.query('SELECT id, name, plant_id FROM asset WHERE id = $1', [asset_id]);
       if (!a[0]) throw notFound('Device');
       if (!hasPlantAccess(req.user!, a[0].plant_id)) throw forbidden('The device is outside of your plant scope');
-      await db.query(`UPDATE vm_observation SET state = 'linked', asset_id = $2, matched_by = 'manual', review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id, asset_id]);
+      await db.query(`UPDATE vm_observation SET state = 'linked', asset_id = $2, matched_by = 'manual', review_reason = NULL, review_asset_id = NULL, ignore_rule = NULL WHERE id = $1`, [id, asset_id]);
       await fillEmpty(db, asset_id, o.data, o.source_name);
       await audit(db, req, { action: 'vm.link', entityType: 'asset', entityId: asset_id, entityLabel: a[0].name, plantId: a[0].plant_id, changes: { finding: `${o.name} (${o.source_name})` } });
     });
@@ -392,7 +392,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
       const ctx = new MergeContext(db, settings, o.source_name);
       await ctx.load();
       const created = await createVm(ctx, { name_key: o.name_key, data: o.data }, plantId ?? null, req);
-      await db.query(`UPDATE vm_observation SET state = 'linked', asset_id = $2, matched_by = 'manual', review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id, created]);
+      await db.query(`UPDATE vm_observation SET state = 'linked', asset_id = $2, matched_by = 'manual', review_reason = NULL, review_asset_id = NULL, ignore_rule = NULL WHERE id = $1`, [id, created]);
       return created;
     });
     res.status(201).json({ id: assetId });
@@ -404,7 +404,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
       await withTransaction(pool, async (db) => {
         const o = await loadObservation(db, req.user!, id, true);
         assertObservationAccess(req.user!, o);
-        await db.query(`UPDATE vm_observation SET state = $2, asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id, state]);
+        await db.query(`UPDATE vm_observation SET state = $2, asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL, ignore_rule = NULL WHERE id = $1`, [id, state]);
         await audit(db, req, { action: `vm.${action}`, entityType: 'vm_inventory', entityLabel: o.source_name, changes: { finding: o.name } });
       });
       res.json({ ok: true });
@@ -419,7 +419,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
       assertObservationAccess(req.user!, o);
       if (!o.asset_id) throw badRequest('This finding is not linked');
       if (!hasPlantAccess(req.user!, o.asset_plant_id)) throw forbidden('The device is outside of your plant scope');
-      await db.query(`UPDATE vm_observation SET state = 'review', review_reason = 'unlinked', review_asset_id = asset_id, asset_id = NULL, matched_by = NULL WHERE id = $1`, [id]);
+      await db.query(`UPDATE vm_observation SET state = 'review', review_reason = 'unlinked', review_asset_id = asset_id, asset_id = NULL, matched_by = NULL, ignore_rule = NULL WHERE id = $1`, [id]);
       await audit(db, req, { action: 'vm.unlink', entityType: 'asset', entityId: o.asset_id, entityLabel: o.name, plantId: o.asset_plant_id, changes: { finding: `${o.name} (${o.source_name})` } });
     });
     res.json({ ok: true });
@@ -431,7 +431,7 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     const state = await withTransaction(pool, async (db) => {
       const o = await loadObservation(db, req.user!, id, true);
       assertObservationAccess(req.user!, o);
-      await db.query(`UPDATE vm_observation SET state = 'review', asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL WHERE id = $1`, [id]);
+      await db.query(`UPDATE vm_observation SET state = 'review', asset_id = NULL, matched_by = NULL, review_reason = NULL, review_asset_id = NULL, ignore_rule = NULL WHERE id = $1`, [id]);
       const s = await reevaluateObservation(db, await loadVmSettings(db), id);
       await audit(db, req, { action: 'vm.reset', entityType: 'vm_inventory', entityLabel: o.source_name, changes: { finding: o.name, result: s } });
       return s;
@@ -575,7 +575,9 @@ export function vmsRouter(pool: Pool, config: Config, deps: VmDeps = {}): Router
     );
     const changes = diff(before as unknown as Record<string, unknown>, input as unknown as Record<string, unknown>);
     if (Object.keys(changes).length) await audit(pool, req, { action: 'settings.update', entityType: 'settings', entityLabel: 'VM inventory', changes });
-    res.json(input);
+    // changed ignore rules apply to what is already stored right away, not only from the next run
+    const applied = await applyIgnoreRulesIfChanged(pool, false, req);
+    res.json({ ...input, applied: applied ?? { ignored: 0, released: 0 } });
   });
 
   return r;

@@ -91,6 +91,16 @@ Daraus folgen zwei Regeln, beide in den Einstellungen anpassbar:
 5. **Verschwinden**
    - Meldet eine Quelle eine VM nicht mehr, wird das mit Datum vermerkt.
    - Nach einer einstellbaren Frist erscheint der Hinweis „evtl. gelöscht“.
+6. **Automatisch ignorieren** (vor allem anderen)
+   - Generierte Maschinen wie Azure-Databricks-Clusterknoten, Kubernetes-Knoten (AKS) oder Namen aus 32 Hex-Zeichen
+     werden nie angelegt und landen nie in „Zu prüfen“, sondern unter „Ignoriert“ mit der passenden Regel.
+   - Standardregeln: Azure-Tag `Vendor=Databricks`, Ressourcengruppe `^databricks-rg-` oder `^MC_`, Name `^[0-9A-F]{32}$`.
+   - Eigene Regeln unter *VMs → Sources & review → Rules → Ignore automatically*: Name oder Ressourcengruppe als
+     regulärer Ausdruck, Azure-Tag als `Key` oder `Key=Value`.
+   - Speichern wendet die Regeln sofort auf alle vorhandenen Funde an; nach einem Update mit neuen Standardregeln
+     passiert das beim nächsten Durchlauf des Zeitplans (spätestens nach wenigen Minuten).
+   - Schon verknüpfte und von Hand ignorierte Funde bleiben, wie sie sind. *Create VM anyway* oder *Link to…* hebt die
+     Regel für eine einzelne Maschine auf.
 
 ## Lücken („wo fehlt die VM?“)
 

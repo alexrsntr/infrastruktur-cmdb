@@ -21,7 +21,7 @@ import { collectManageEngineVms } from './connectors/manageengine';
 import { collectRubrikVms } from './connectors/rubrik';
 import type { CollectResult, VmDeps } from './connectors/types';
 import { networkHint, VmSourceError } from './http';
-import { MergeContext, mergeFindings, type MergeStats } from './merge';
+import { applyIgnoreRules, emptyStats, MergeContext, mergeFindings, type MergeStats } from './merge';
 import { loadVmSettings } from './settings';
 
 export type { VmDeps };
@@ -68,18 +68,18 @@ export function describeError(err: unknown): string {
   return `${e?.message ?? String(err)}${hint ? `\nHint: ${hint}` : ''}`.slice(0, 2000);
 }
 
-const RUN_COLUMNS = 'id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, missing, warnings, error';
+const RUN_COLUMNS = 'id, source_id, trigger, status, started_at, finished_at, found, created, linked, review, skipped, ignored, missing, warnings, error';
 
 async function finishRun(pool: Pool, source: VmSourceRow, runId: string, trigger: string, stats: MergeStats, warnings: string[], error: string | null): Promise<VmRun> {
   const status = error ? 'error' : 'ok';
   const { rows } = await pool.query<VmRun>(
-    `UPDATE vm_run SET status = $2, finished_at = now(), found = $3, created = $4, linked = $5, review = $6, skipped = $7, missing = $8, warnings = $9, error = $10
+    `UPDATE vm_run SET status = $2, finished_at = now(), found = $3, created = $4, linked = $5, review = $6, skipped = $7, missing = $8, warnings = $9, error = $10, ignored = $11
      WHERE id = $1 RETURNING ${RUN_COLUMNS}`,
-    [runId, status, stats.found, stats.created, stats.linked, stats.review, stats.skipped, stats.missing, warnings.slice(0, 50).map((w) => w.slice(0, 500)), error],
+    [runId, status, stats.found, stats.created, stats.linked, stats.review, stats.skipped, stats.missing, warnings.slice(0, 50).map((w) => w.slice(0, 500)), error, stats.ignored],
   );
   const summary = error
     ? `Failed: ${error.split('\n')[0]}`
-    : `${stats.found} found · ${stats.created} created · ${stats.linked} linked · ${stats.review} to review${warnings.length ? ` · ${warnings.length} warning(s)` : ''}`;
+    : `${stats.found} found · ${stats.created} created · ${stats.linked} linked · ${stats.review} to review${stats.ignored ? ` · ${stats.ignored} ignored by rule` : ''}${warnings.length ? ` · ${warnings.length} warning(s)` : ''}`;
   await pool.query('UPDATE vm_source SET last_run_at = now(), last_status = $2 WHERE id = $1', [source.id, summary.slice(0, 500)]);
   await audit(pool, null, { action: 'run', entityType: 'vm_inventory', entityId: source.id, entityLabel: source.name, changes: { trigger, status, ...stats, warnings: warnings.length, error } });
   return rows[0];
@@ -123,7 +123,7 @@ async function merge(pool: Pool, source: VmSourceRow, findings: VmFinding[], com
 export async function runVmSource(pool: Pool, config: Config, sourceId: string, trigger: 'manual' | 'schedule', deps: VmDeps = {}): Promise<VmRun> {
   const source = await loadSource(pool, sourceId);
   const { rows: runs } = await pool.query<{ id: string }>('INSERT INTO vm_run (source_id, trigger) VALUES ($1, $2) RETURNING id', [sourceId, trigger]);
-  let stats: MergeStats = { found: 0, created: 0, linked: 0, review: 0, skipped: 0, missing: 0 };
+  let stats: MergeStats = emptyStats();
   let warnings: string[] = [];
   let error: string | null = null;
   try {
@@ -143,7 +143,7 @@ export async function runVmSource(pool: Pool, config: Config, sourceId: string, 
 export async function ingestFindings(pool: Pool, sourceId: string, findings: VmFinding[], complete: boolean): Promise<VmRun> {
   const source = await loadSource(pool, sourceId);
   const { rows: runs } = await pool.query<{ id: string }>(`INSERT INTO vm_run (source_id, trigger) VALUES ($1, 'push') RETURNING id`, [sourceId]);
-  let stats: MergeStats = { found: 0, created: 0, linked: 0, review: 0, skipped: 0, missing: 0 };
+  let stats: MergeStats = emptyStats();
   let error: string | null = null;
   const warnings: string[] = [];
   try {
@@ -152,6 +152,36 @@ export async function ingestFindings(pool: Pool, sourceId: string, findings: VmF
     error = describeError(err);
   }
   return finishRun(pool, source, runs[0].id, 'push', stats, warnings, error);
+}
+
+// ---------------------------------------------------------------------------- ignore rules
+
+/** Remembers which ignore rules were last applied to the stored findings */
+const RULES_APPLIED_KEY = 'vm_inventory_rules_applied';
+
+/**
+ * Applies the "ignore automatically" rules to the stored findings – when they changed since the last time
+ * (new defaults after an update, saved rules) or always with force. Serialised with the source runs.
+ */
+export async function applyIgnoreRulesIfChanged(pool: Pool, force = false, req: Parameters<typeof audit>[1] = null): Promise<{ ignored: number; released: number } | null> {
+  return withTransaction(pool, async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock($1)', [MERGE_LOCK_ID]);
+    const settings = await loadVmSettings(db);
+    const fingerprint = JSON.stringify(settings.ignoreRules);
+    if (!force) {
+      const { rows } = await db.query<{ value: { rules?: string } }>('SELECT value FROM app_setting WHERE key = $1', [RULES_APPLIED_KEY]);
+      if (rows[0]?.value?.rules === fingerprint) return null;
+    }
+    const result = await applyIgnoreRules(db, settings);
+    await db.query(
+      `INSERT INTO app_setting (key, value, updated_at) VALUES ($1, $2, now())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+      [RULES_APPLIED_KEY, JSON.stringify({ rules: fingerprint })],
+    );
+    if (result.ignored || result.released)
+      await audit(db, req, { action: 'rules.apply', entityType: 'vm_inventory', entityLabel: 'Ignore rules', changes: { ignored: result.ignored, matched_again: result.released } });
+    return result;
+  });
 }
 
 // ---------------------------------------------------------------------------- schedule
@@ -166,6 +196,8 @@ export async function runDueVmSources(pool: Pool, config: Config, deps: VmDeps =
     if (!rows[0].ok) return 0;
     try {
       await pool.query(`UPDATE vm_run SET status = 'error', finished_at = now(), error = 'Interrupted (restart)' WHERE status = 'running' AND started_at < now() - interval '3 hours'`);
+      // new or changed ignore rules (e.g. the defaults of an update) also clean up what is already stored
+      await applyIgnoreRulesIfChanged(pool).catch((err) => log.warn('vm inventory: ignore rules not applied', { error: (err as Error).message }));
       const { rows: due } = await pool.query<{ id: string }>(
         `SELECT s.id FROM vm_source s
          WHERE s.enabled AND s.kind <> 'push' AND s.schedule_hours > 0

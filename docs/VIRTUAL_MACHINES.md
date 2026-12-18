@@ -38,8 +38,15 @@ the cases that are not clear.
    A run that could only read part of the data (or nothing at all) never marks VMs as missing.
 7. Never merged automatically (→ review): the same name in two AD domains, several VMs with the name, a name that
    belongs to a physical device, an unknown location code, names with an addition.
+8. **Ignore automatically**: generated machines – Azure Databricks cluster nodes, Kubernetes (AKS) nodes, names of
+   32 hex characters – are ignored before all of the above: never created, never in *To review*, listed under
+   *Ignored* with the rule that matched. Default rules: Azure tag `Vendor=Databricks`, resource group
+   `^databricks-rg-` or `^MC_`, name `^[0-9A-F]{32}$`. Add your own (name or resource group as regular expression,
+   Azure tag as `Key` or `Key=Value`). Saving applies them to everything already found; a removed rule gives its
+   findings back for matching. A VM that is already linked or was ignored by hand stays as it is; *Create VM anyway*
+   or *Link to…* on an ignored finding overrides the rule for that one machine.
 
-Rules (name pattern, plant code letters, "outdated after" days, backup age, platform rules) are under
+Rules (name pattern, plant code letters, "outdated after" days, backup age, platform rules, ignore rules) are under
 **VMs → Sources & review → Rules**.
 
 **Exceptions** per VM (device fields): *Backup enabled = No*, *Excluded from patch management*,
